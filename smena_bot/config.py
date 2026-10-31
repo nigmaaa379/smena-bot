@@ -1,0 +1,37 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class Settings:
+    bot_token: str
+    db_path: str = "smena.db"
+    admin_ids: frozenset[int] = field(default_factory=frozenset)
+    timezone: str = "Europe/Moscow"
+    # Бизнес-правила
+    free_cancel_hours: int = 12      # бесплатная отмена — не позже чем за N часов до начала
+    max_strikes: int = 3             # после N штрафов исполнитель блокируется
+    checkin_before_min: int = 30     # отметка прихода открывается за N минут до начала
+    checkin_after_min: int = 60      # ... и закрывается через N минут после начала
+    checkin_radius_m: int = 300      # допустимое расстояние геоотметки от адреса смены
+    reminder_before_min: int = 120   # напоминание исполнителю за N минут до начала
+    no_show_after_min: int = 60      # авто-невыход через N минут после начала без отметки
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        token = os.getenv("BOT_TOKEN", "").strip()
+        if not token:
+            raise RuntimeError("BOT_TOKEN не задан (см. .env.example)")
+        raw_admins = os.getenv("ADMIN_IDS", "").replace(" ", "")
+        try:
+            admins = frozenset(int(x) for x in raw_admins.split(",") if x)
+        except ValueError as exc:
+            raise RuntimeError("ADMIN_IDS должен содержать числовые Telegram ID через запятую") from exc
+        return cls(
+            bot_token=token,
+            db_path=os.getenv("DB_PATH", "smena.db"),
+            admin_ids=admins,
+            timezone=os.getenv("TZ", "Europe/Moscow"),
+        )

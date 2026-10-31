@@ -1,0 +1,126 @@
+from __future__ import annotations
+
+from typing import Any, Iterable
+
+import aiosqlite
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+    id              INTEGER PRIMARY KEY,           -- Telegram user id
+    role            TEXT NOT NULL CHECK (role IN ('worker', 'employer')),
+    full_name       TEXT NOT NULL,
+    phone           TEXT NOT NULL,
+    region          TEXT NOT NULL,
+    city            TEXT NOT NULL,
+    inn             TEXT NOT NULL,
+    company_name    TEXT,
+    verified        INTEGER NOT NULL DEFAULT 0,    -- работодатель проверен админом
+    blocked         INTEGER NOT NULL DEFAULT 0,
+    strikes         INTEGER NOT NULL DEFAULT 0,
+    notify_new      INTEGER NOT NULL DEFAULT 1,    -- уведомлять о новых сменах в городе
+    rating_sum      INTEGER NOT NULL DEFAULT 0,
+    rating_count    INTEGER NOT NULL DEFAULT 0,
+    created_at      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS shifts (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    employer_id     INTEGER NOT NULL REFERENCES users(id),
+    title           TEXT NOT NULL,
+    category        TEXT NOT NULL,
+    region          TEXT NOT NULL,
+    city            TEXT NOT NULL,
+    address         TEXT NOT NULL,
+    lat             REAL NOT NULL,
+    lon             REAL NOT NULL,
+    starts_at       TEXT NOT NULL,
+    ends_at         TEXT NOT NULL,
+    pay             INTEGER NOT NULL,              -- оплата за смену, ₽
+    slots           INTEGER NOT NULL,
+    description     TEXT NOT NULL DEFAULT '',
+    status          TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'cancelled', 'closed')),
+    created_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_shifts_city_start ON shifts(city, starts_at);
+
+CREATE TABLE IF NOT EXISTS bookings (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    shift_id        INTEGER NOT NULL REFERENCES shifts(id),
+    worker_id       INTEGER NOT NULL REFERENCES users(id),
+    status          TEXT NOT NULL CHECK (status IN
+                    ('booked', 'cancelled', 'late_cancel', 'checked_in', 'checked_out',
+                     'completed', 'no_show', 'shift_cancelled')),
+    created_at      TEXT NOT NULL,
+    cancelled_at    TEXT,
+    checkin_at      TEXT,
+    checkout_at     TEXT,
+    reminded        INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_bookings_worker ON bookings(worker_id);
+CREATE INDEX IF NOT EXISTS idx_bookings_shift ON bookings(shift_id);
+
+CREATE TABLE IF NOT EXISTS payouts (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    booking_id      INTEGER NOT NULL UNIQUE REFERENCES bookings(id),
+    worker_id       INTEGER NOT NULL REFERENCES users(id),
+    amount          INTEGER NOT NULL,
+    status          TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'paid')),
+    created_at      TEXT NOT NULL,
+    paid_at         TEXT
+);
+
+CREATE TABLE IF NOT EXISTS ratings (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    booking_id      INTEGER NOT NULL REFERENCES bookings(id),
+    from_id         INTEGER NOT NULL REFERENCES users(id),
+    to_id           INTEGER NOT NULL REFERENCES users(id),
+    score           INTEGER NOT NULL CHECK (score BETWEEN 1 AND 5),
+    created_at      TEXT NOT NULL,
+    UNIQUE (booking_id, from_id)
+);
+"""
+
+
+class Database:
+    """Тонкая обёртка над aiosqlite. Все запросы — только параметризованные."""
+
+    def __init__(self, path: str = ":memory:") -> None:
+        self.path = path
+        self._conn: aiosqlite.Connection | None = None
+
+    async def connect(self) -> None:
+        self._conn = await aiosqlite.connect(self.path)
+        self._conn.row_factory = aiosqlite.Row
+        await self._conn.execute("PRAGMA foreign_keys = ON")
+        await self._conn.execute("PRAGMA journal_mode = WAL")
+        await self._conn.executescript(SCHEMA)
+        await self._conn.commit()
+
+    async def close(self) -> None:
+        if self._conn is not None:
+            await self._conn.close()
+            self._conn = None
+
+    @property
+    def conn(self) -> aiosqlite.Connection:
+        if self._conn is None:
+            raise RuntimeError("База данных не подключена")
+        return self._conn
+
+    async def execute(self, sql: str, params: Iterable[Any] = ()) -> int:
+        cur = await self.conn.execute(sql, tuple(params))
+        await self.conn.commit()
+        return cur.lastrowid
+
+    async def execute_rowcount(self, sql: str, params: Iterable[Any] = ()) -> int:
+        cur = await self.conn.execute(sql, tuple(params))
+        await self.conn.commit()
+        return cur.rowcount
+
+    async def fetchone(self, sql: str, params: Iterable[Any] = ()) -> aiosqlite.Row | None:
+        cur = await self.conn.execute(sql, tuple(params))
+        return await cur.fetchone()
+
+    async def fetchall(self, sql: str, params: Iterable[Any] = ()) -> list[aiosqlite.Row]:
+        cur = await self.conn.execute(sql, tuple(params))
+        return list(await cur.fetchall())
