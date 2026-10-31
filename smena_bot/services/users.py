@@ -1,0 +1,160 @@
+from __future__ import annotations
+
+from ..clock import Clock
+from ..config import Settings
+from ..db import Database
+from ..models import User
+from ..regions import region_of
+from .errors import DomainError
+from .validation import clean_inn, clean_name, normalize_phone, parse_birth_date
+
+
+class UserService:
+    def __init__(self, db: Database, clock: Clock, settings: Settings) -> None:
+        self.db = db
+        self.clock = clock
+        self.settings = settings
+
+    async def get(self, user_id: int) -> User | None:
+        row = await self.db.fetchone("SELECT * FROM users WHERE id = ? AND deleted = 0", (user_id,))
+        return User.from_row(row) if row else None
+
+    async def require(self, user_id: int) -> User:
+        user = await self.get(user_id)
+        if user is None:
+            raise DomainError("Сначала зарегистрируйтесь: /start")
+        return user
+
+    def _region(self, city: str) -> str:
+        region = region_of(city)
+        if region is None:
+            raise DomainError("Сервис работает только в Крыму, ДНР и ЛНР.")
+        return region
+
+    async def _ensure_new(self, user_id: int) -> None:
+        if await self.get(user_id) is not None:
+            raise DomainError("Вы уже зарегистрированы.")
+        # Если пользователь ранее удалил аккаунт — освобождаем id под новую регистрацию,
+        # сохраняя обезличенную историю смен под служебным отрицательным id.
+        deleted = await self.db.fetchone("SELECT id FROM users WHERE id = ? AND deleted = 1", (user_id,))
+        if deleted is not None:
+            await self._archive_deleted(user_id)
+
+    async def _archive_deleted(self, user_id: int) -> None:
+        row = await self.db.fetchone("SELECT MIN(id) AS m FROM users")
+        archive_id = min(row["m"] or 0, 0) - 1
+        conn = self.db.conn
+        await conn.execute("PRAGMA defer_foreign_keys = ON")
+        await conn.execute("UPDATE users SET id = ? WHERE id = ?", (archive_id, user_id))
+        for table, column in (("shifts", "employer_id"), ("bookings", "worker_id"),
+                              ("payouts", "worker_id"), ("ratings", "from_id"), ("ratings", "to_id")):
+            await conn.execute(f"UPDATE {table} SET {column} = ? WHERE {column} = ?", (archive_id, user_id))
+        await conn.commit()
+
+    async def register_worker(
+        self, user_id: int, *, full_name: str, birth_date: str, phone: str, city: str, inn: str
+    ) -> User:
+        await self._ensure_new(user_id)
+        now = self.clock.now()
+        born = parse_birth_date(birth_date, now.date())
+        await self.db.execute(
+            """INSERT INTO users (id, role, full_name, phone, region, city, inn, birth_date,
+                                  consent_at, created_at)
+               VALUES (?, 'worker', ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                user_id, clean_name(full_name, field="ФИО"), normalize_phone(phone),
+                self._region(city), city, clean_inn(inn, person_only=True),
+                born.isoformat(), now.isoformat(), now.isoformat(),
+            ),
+        )
+        return await self.require(user_id)
+
+    async def register_employer(
+        self, user_id: int, *, company_name: str, contact_name: str, phone: str, city: str, inn: str
+    ) -> User:
+        await self._ensure_new(user_id)
+        now = self.clock.now()
+        await self.db.execute(
+            """INSERT INTO users (id, role, full_name, phone, region, city, inn, company_name,
+                                  consent_at, created_at)
+               VALUES (?, 'employer', ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                user_id, clean_name(contact_name, field="Контактное лицо"), normalize_phone(phone),
+                self._region(city), city, clean_inn(inn, person_only=False),
+                clean_name(company_name, field="Название компании", max_len=150),
+                now.isoformat(), now.isoformat(),
+            ),
+        )
+        return await self.require(user_id)
+
+    async def delete_account(self, user_id: int) -> None:
+        """Отзыв согласия на обработку ПДн: обезличиваем данные, историю смен сохраняем."""
+        await self.require(user_id)
+        active = await self.db.fetchone(
+            "SELECT COUNT(*) AS n FROM bookings WHERE worker_id = ? AND status IN ('booked', 'checked_in', 'checked_out')",
+            (user_id,),
+        )
+        open_shifts = await self.db.fetchone(
+            "SELECT COUNT(*) AS n FROM shifts WHERE employer_id = ? AND status = 'open'", (user_id,)
+        )
+        unpaid = await self.db.fetchone(
+            "SELECT COUNT(*) AS n FROM payouts WHERE worker_id = ? AND status = 'pending'", (user_id,)
+        )
+        if active["n"] or open_shifts["n"]:
+            raise DomainError("Сначала завершите или отмените активные смены.")
+        if unpaid["n"]:
+            raise DomainError("У вас есть невыплаченные смены. Удалить аккаунт можно после выплаты.")
+        await self.db.execute(
+            """UPDATE users SET deleted = 1, blocked = 1, notify_new = 0,
+                      full_name = 'Удалённый пользователь', phone = '', inn = '',
+                      birth_date = NULL, company_name = CASE WHEN company_name IS NULL THEN NULL
+                                                         ELSE 'Удалённая компания' END
+               WHERE id = ?""",
+            (user_id,),
+        )
+
+    async def set_city(self, user_id: int, city: str) -> User:
+        await self.db.execute(
+            "UPDATE users SET city = ?, region = ? WHERE id = ?", (city, self._region(city), user_id)
+        )
+        return await self.require(user_id)
+
+    async def set_notify(self, user_id: int, enabled: bool) -> None:
+        await self.db.execute("UPDATE users SET notify_new = ? WHERE id = ?", (int(enabled), user_id))
+
+    async def list_unverified_employers(self) -> list[User]:
+        rows = await self.db.fetchall(
+            "SELECT * FROM users WHERE role = 'employer' AND verified = 0 AND blocked = 0 AND deleted = 0 ORDER BY created_at"
+        )
+        return [User.from_row(r) for r in rows]
+
+    async def verify_employer(self, user_id: int) -> User:
+        user = await self.require(user_id)
+        if not user.is_employer:
+            raise DomainError("Пользователь не работодатель.")
+        await self.db.execute("UPDATE users SET verified = 1 WHERE id = ?", (user_id,))
+        return await self.require(user_id)
+
+    async def set_blocked(self, user_id: int, blocked: bool) -> User:
+        await self.require(user_id)
+        await self.db.execute("UPDATE users SET blocked = ? WHERE id = ?", (int(blocked), user_id))
+        if not blocked:
+            await self.db.execute("UPDATE users SET strikes = 0 WHERE id = ?", (user_id,))
+        return await self.require(user_id)
+
+    async def add_strike(self, user_id: int) -> User:
+        """Штраф исполнителю (поздняя отмена, невыход). Блокирует при достижении лимита."""
+        await self.db.execute(
+            """UPDATE users SET strikes = strikes + 1,
+                      blocked = CASE WHEN strikes + 1 >= ? THEN 1 ELSE blocked END
+               WHERE id = ?""",
+            (self.settings.max_strikes, user_id),
+        )
+        return await self.require(user_id)
+
+    async def worker_ids_for_city(self, city: str) -> list[int]:
+        rows = await self.db.fetchall(
+            "SELECT id FROM users WHERE role = 'worker' AND city = ? AND notify_new = 1 AND blocked = 0 AND deleted = 0",
+            (city,),
+        )
+        return [r["id"] for r in rows]

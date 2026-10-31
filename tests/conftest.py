@@ -19,3 +19,23 @@ async def db():
 @pytest.fixture
 def clock():
     return FixedClock(NOW)
+
+from smena_bot.config import Settings
+from smena_bot.services.container import Services
+
+
+@pytest.fixture
+def settings():
+    return Settings(bot_token="42:TEST", admin_ids=frozenset({999}))
+
+
+@pytest.fixture
+def services(db, clock, settings):
+    return Services.build(db, clock, settings)
+
+
+@pytest.fixture
+def harness(services):
+    from tests.harness import Harness
+
+    return Harness(services)

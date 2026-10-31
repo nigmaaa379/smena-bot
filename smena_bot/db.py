@@ -13,13 +13,16 @@ CREATE TABLE IF NOT EXISTS users (
     region          TEXT NOT NULL,
     city            TEXT NOT NULL,
     inn             TEXT NOT NULL,
-    company_name    TEXT,
+    birth_date      TEXT,                          -- только для исполнителей
+    company_name    TEXT,                          -- только для работодателей
     verified        INTEGER NOT NULL DEFAULT 0,    -- работодатель проверен админом
     blocked         INTEGER NOT NULL DEFAULT 0,
     strikes         INTEGER NOT NULL DEFAULT 0,
     notify_new      INTEGER NOT NULL DEFAULT 1,    -- уведомлять о новых сменах в городе
     rating_sum      INTEGER NOT NULL DEFAULT 0,
     rating_count    INTEGER NOT NULL DEFAULT 0,
+    consent_at      TEXT NOT NULL,                 -- согласие на обработку ПДн (152-ФЗ)
+    deleted         INTEGER NOT NULL DEFAULT 0,    -- согласие отозвано, данные обезличены
     created_at      TEXT NOT NULL
 );
 

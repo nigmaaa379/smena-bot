@@ -1,0 +1,134 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Mapping
+
+
+def _dt(value: str | None) -> datetime | None:
+    return datetime.fromisoformat(value) if value else None
+
+
+@dataclass(frozen=True)
+class User:
+    id: int
+    role: str
+    full_name: str
+    phone: str
+    region: str
+    city: str
+    inn: str
+    birth_date: str | None
+    company_name: str | None
+    verified: bool
+    blocked: bool
+    strikes: int
+    notify_new: bool
+    rating_sum: int
+    rating_count: int
+
+    @property
+    def is_worker(self) -> bool:
+        return self.role == "worker"
+
+    @property
+    def is_employer(self) -> bool:
+        return self.role == "employer"
+
+    @property
+    def rating(self) -> float | None:
+        return round(self.rating_sum / self.rating_count, 2) if self.rating_count else None
+
+    @property
+    def display_name(self) -> str:
+        return self.company_name or self.full_name
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> "User":
+        return cls(
+            id=row["id"], role=row["role"], full_name=row["full_name"], phone=row["phone"],
+            region=row["region"], city=row["city"], inn=row["inn"], birth_date=row["birth_date"],
+            company_name=row["company_name"], verified=bool(row["verified"]),
+            blocked=bool(row["blocked"]), strikes=row["strikes"], notify_new=bool(row["notify_new"]),
+            rating_sum=row["rating_sum"], rating_count=row["rating_count"],
+        )
+
+
+@dataclass(frozen=True)
+class Shift:
+    id: int
+    employer_id: int
+    title: str
+    category: str
+    region: str
+    city: str
+    address: str
+    lat: float
+    lon: float
+    starts_at: datetime
+    ends_at: datetime
+    pay: int
+    slots: int
+    description: str
+    status: str
+    booked: int = 0  # количество активных записей (заполняется запросом)
+
+    @property
+    def free_slots(self) -> int:
+        return max(self.slots - self.booked, 0)
+
+    @property
+    def hours(self) -> float:
+        return round((self.ends_at - self.starts_at).total_seconds() / 3600, 1)
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> "Shift":
+        keys = row.keys()
+        return cls(
+            id=row["id"], employer_id=row["employer_id"], title=row["title"],
+            category=row["category"], region=row["region"], city=row["city"],
+            address=row["address"], lat=row["lat"], lon=row["lon"],
+            starts_at=_dt(row["starts_at"]), ends_at=_dt(row["ends_at"]), pay=row["pay"],
+            slots=row["slots"], description=row["description"], status=row["status"],
+            booked=row["booked"] if "booked" in keys else 0,
+        )
+
+
+@dataclass(frozen=True)
+class Booking:
+    id: int
+    shift_id: int
+    worker_id: int
+    status: str
+    created_at: datetime
+    cancelled_at: datetime | None
+    checkin_at: datetime | None
+    checkout_at: datetime | None
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> "Booking":
+        return cls(
+            id=row["id"], shift_id=row["shift_id"], worker_id=row["worker_id"],
+            status=row["status"], created_at=_dt(row["created_at"]),
+            cancelled_at=_dt(row["cancelled_at"]), checkin_at=_dt(row["checkin_at"]),
+            checkout_at=_dt(row["checkout_at"]),
+        )
+
+
+@dataclass(frozen=True)
+class Payout:
+    id: int
+    booking_id: int
+    worker_id: int
+    amount: int
+    status: str
+    created_at: datetime
+    paid_at: datetime | None
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> "Payout":
+        return cls(
+            id=row["id"], booking_id=row["booking_id"], worker_id=row["worker_id"],
+            amount=row["amount"], status=row["status"], created_at=_dt(row["created_at"]),
+            paid_at=_dt(row["paid_at"]),
+        )
