@@ -128,3 +128,45 @@ def categories_kb() -> InlineKeyboardMarkup:
         builder.button(text=title, callback_data=CategoryCb(code=code))
     builder.adjust(1)
     return builder.as_markup()
+
+
+# --- Поиск и записи -----------------------------------------------------------
+
+class SearchCb(CallbackData, prefix="s"):
+    city: str
+    cat: str = "-"   # "-" — все категории
+    page: int = 0
+
+
+class SearchMenuCb(CallbackData, prefix="sm"):
+    city: str
+    what: str  # cat | city
+
+
+class ShiftCb(CallbackData, prefix="sh"):
+    id: int
+    page: int = -1  # -1 — открыто не из списка (например, из рассылки)
+
+
+class BookCb(CallbackData, prefix="bk"):
+    shift_id: int
+
+
+class CancelBookingCb(CallbackData, prefix="cb"):
+    id: int
+    confirm: bool = False
+
+
+class EmpShiftCb(CallbackData, prefix="es"):
+    id: int
+
+
+class CancelShiftCb(CallbackData, prefix="cs"):
+    id: int
+    confirm: bool = False
+
+
+def shift_details_kb(shift_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="Подробнее и запись", callback_data=ShiftCb(id=shift_id).pack())
+    ]])

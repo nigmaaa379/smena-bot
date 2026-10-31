@@ -16,7 +16,8 @@ from ...services.shifts import MAX_SLOTS, MAX_PAY, MIN_PAY, ShiftDraft
 from ...services.validation import parse_positive_int, parse_shift_date, parse_time_range
 from .. import keyboards as kb
 from ..states import CreateShift
-from ..texts import shift_card
+from ..texts import h, shift_card
+from .admin import safe_send
 from .notifications import broadcast_new_shift, spawn
 
 log = logging.getLogger(__name__)
@@ -195,6 +196,107 @@ async def shift_publish(call: CallbackQuery, callback_data: PublishCb, state: FS
     spawn(broadcast_new_shift(call.bot, services, shift))
 
 
+# --- Смены компании ---------------------------------------------------------------
+
+ROSTER_STATUS = {
+    "booked": "записан",
+    "checked_in": "🟢 на месте",
+    "checked_out": "⏳ завершил, ждёт подтверждения",
+    "completed": "✅ подтверждено",
+}
+
+
+async def employer_shifts(message: Message, services: Services) -> None:
+    user = await services.users.get(message.from_user.id)
+    if user is None or not user.is_employer:
+        await message.answer("Эта функция доступна работодателям.")
+        return
+    shifts = await services.shifts.list_for_employer(user.id)
+    if not shifts:
+        await message.answer(f"Активных смен нет. Нажмите «{kb.BTN_CREATE_SHIFT}».")
+        return
+    rows = [
+        [InlineKeyboardButton(
+            text=f"{s.starts_at:%d.%m %H:%M} · {s.title} · {s.booked}/{s.slots}"[:64],
+            callback_data=kb.EmpShiftCb(id=s.id).pack(),
+        )]
+        for s in sorted(shifts, key=lambda s: s.starts_at)
+    ]
+    await message.answer("📋 Смены компании:", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+
+
+async def _own_shift(call: CallbackQuery, services: Services, shift_id: int):
+    shift = await services.shifts.get(shift_id)
+    if shift is None or shift.employer_id != call.from_user.id:
+        await call.answer("Смена не найдена", show_alert=True)
+        return None
+    return shift
+
+
+def roster_text(roster) -> str:
+    if not roster:
+        return "Пока никто не записался."
+    lines = []
+    for i, item in enumerate(roster, 1):
+        rating = f" ⭐{item.worker.rating}" if item.worker.rating is not None else ""
+        lines.append(
+            f"{i}. {h(item.worker.full_name)}{rating} · {item.worker.phone} — "
+            f"{ROSTER_STATUS.get(item.booking.status, item.booking.status)}"
+        )
+    return "\n".join(lines)
+
+
+def employer_shift_kb(shift, roster) -> InlineKeyboardMarkup:
+    from .attendance import employer_attendance_buttons
+
+    rows = employer_attendance_buttons(shift, roster)
+    if shift.status == "open":
+        rows.append([InlineKeyboardButton(text="❌ Отменить смену", callback_data=kb.CancelShiftCb(id=shift.id).pack())])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def employer_shift_detail(call: CallbackQuery, callback_data: kb.EmpShiftCb, services: Services) -> None:
+    shift = await _own_shift(call, services, callback_data.id)
+    if shift is None:
+        return
+    await call.answer()
+    roster = await services.bookings.roster(shift.id)
+    status = "" if shift.status == "open" else "\n❌ Смена отменена"
+    await call.message.answer(
+        f"{shift_card(shift)}{status}\n\n<b>Исполнители</b>\n{roster_text(roster)}",
+        reply_markup=employer_shift_kb(shift, roster),
+    )
+
+
+async def cancel_shift(call: CallbackQuery, callback_data: kb.CancelShiftCb, services: Services) -> None:
+    shift = await _own_shift(call, services, callback_data.id)
+    if shift is None:
+        return
+    if not callback_data.confirm:
+        await call.answer()
+        await call.message.answer(
+            f"Отменить смену «{h(shift.title)}» {shift.starts_at:%d.%m %H:%M}? "
+            f"Записавшиеся ({shift.booked}) получат уведомление.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="Да, отменить смену", callback_data=kb.CancelShiftCb(id=shift.id, confirm=True).pack()),
+            ]]),
+        )
+        return
+    try:
+        worker_ids = await services.bookings.cancel_shift(call.from_user.id, shift.id)
+    except DomainError as err:
+        await call.answer(err.message, show_alert=True)
+        return
+    await call.answer("Смена отменена")
+    await call.message.edit_text(f"❌ Смена «{h(shift.title)}» отменена. Уведомлено исполнителей: {len(worker_ids)}.")
+    for worker_id in worker_ids:
+        await safe_send(
+            call.bot, worker_id,
+            f"❌ Работодатель отменил смену «{h(shift.title)}» {shift.starts_at:%d.%m %H:%M}. "
+            f"Штрафа нет — подберите другую смену: «{kb.BTN_FIND}».",
+        )
+
+
 class _PreviewShift:
     """Адаптер черновика под shift_card."""
 
@@ -211,6 +313,9 @@ class _PreviewShift:
 def create_router() -> Router:
     router = Router(name="employer")
     router.message.register(start_create, F.text == kb.BTN_CREATE_SHIFT)
+    router.message.register(employer_shifts, F.text == kb.BTN_EMPLOYER_SHIFTS)
+    router.callback_query.register(employer_shift_detail, kb.EmpShiftCb.filter())
+    router.callback_query.register(cancel_shift, kb.CancelShiftCb.filter())
     router.message.register(shift_title, CreateShift.title, F.text)
     router.callback_query.register(shift_category, kb.CategoryCb.filter(), CreateShift.category)
     router.message.register(shift_date, CreateShift.date, F.text)
