@@ -17,3 +17,16 @@ class EmployerReg(StatesGroup):
     contact_name = State()
     phone = State()
     city = State()
+
+
+class CreateShift(StatesGroup):
+    title = State()
+    category = State()
+    date = State()
+    time = State()
+    pay = State()
+    slots = State()
+    address = State()
+    location = State()
+    description = State()
+    confirm = State()

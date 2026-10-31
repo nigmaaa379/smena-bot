@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from ..clock import Clock
 from ..config import Settings
 from ..db import Database
+from .shifts import ShiftService
 from .users import UserService
 
 
@@ -16,7 +17,10 @@ class Services:
     clock: Clock
     settings: Settings
     users: UserService
+    shifts: ShiftService
 
     @classmethod
     def build(cls, db: Database, clock: Clock, settings: Settings) -> "Services":
-        return cls(db=db, clock=clock, settings=settings, users=UserService(db, clock, settings))
+        users = UserService(db, clock, settings)
+        shifts = ShiftService(db, clock, settings, users)
+        return cls(db=db, clock=clock, settings=settings, users=users, shifts=shifts)

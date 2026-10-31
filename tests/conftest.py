@@ -39,3 +39,10 @@ def harness(services):
     from tests.harness import Harness
 
     return Harness(services)
+
+
+@pytest.fixture(autouse=True)
+def fast_broadcast(monkeypatch):
+    from smena_bot.bot.handlers import notifications
+
+    monkeypatch.setattr(notifications, "BROADCAST_DELAY_S", 0)

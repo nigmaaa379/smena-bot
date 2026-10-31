@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from .errors import DomainError
 
@@ -70,3 +70,56 @@ def parse_birth_date(raw: str, today: date, *, min_age: int = 18) -> date:
     if age < min_age:
         raise DomainError(f"Брать смены можно с {min_age} лет.")
     return born
+
+
+_TIME_RANGE = re.compile(r"^\s*(\d{1,2})[:.](\d{2})\s*[-–—]\s*(\d{1,2})[:.](\d{2})\s*$")
+
+
+def parse_shift_date(raw: str, today: date) -> date:
+    """«сегодня», «завтра», ДД.ММ или ДД.ММ.ГГГГ. Без года — ближайшая такая дата."""
+    text = raw.strip().lower()
+    if text == "сегодня":
+        return today
+    if text == "завтра":
+        return date.fromordinal(today.toordinal() + 1)
+    match = re.fullmatch(r"(\d{1,2})\.(\d{1,2})(?:\.(\d{4}))?", text)
+    if match:
+        day_n, month_n = int(match.group(1)), int(match.group(2))
+        year = int(match.group(3)) if match.group(3) else today.year
+        try:
+            parsed = date(year, month_n, day_n)
+        except ValueError:
+            parsed = None
+        if parsed is not None and not match.group(3) and parsed < today:
+            try:
+                parsed = date(today.year + 1, month_n, day_n)
+            except ValueError:  # 29.02 в невисокосный год
+                parsed = None
+        if parsed is not None:
+            return parsed
+    raise DomainError("Дата в формате ДД.ММ (например 15.07), или «сегодня» / «завтра».")
+
+
+def parse_time_range(raw: str, day: date) -> tuple[datetime, datetime]:
+    """«08:00-20:00». Если конец раньше начала — смена заканчивается на следующий день."""
+    match = _TIME_RANGE.match(raw)
+    if not match:
+        raise DomainError("Время в формате ЧЧ:ММ-ЧЧ:ММ, например 08:00-20:00.")
+    h1, m1, h2, m2 = (int(x) for x in match.groups())
+    if h1 > 23 or h2 > 23 or m1 > 59 or m2 > 59:
+        raise DomainError("Проверьте время: часы 0–23, минуты 0–59.")
+    start = datetime(day.year, day.month, day.day, h1, m1)
+    end = datetime(day.year, day.month, day.day, h2, m2)
+    if end <= start:
+        end += timedelta(days=1)
+    return start, end
+
+
+def parse_positive_int(raw: str, *, field: str, min_value: int, max_value: int) -> int:
+    digits = re.sub(r"[\s₽рруб.]", "", raw.strip().lower())
+    if not digits.isdigit():
+        raise DomainError(f"{field}: введите число.")
+    value = int(digits)
+    if not min_value <= value <= max_value:
+        raise DomainError(f"{field}: от {min_value} до {max_value}.")
+    return value

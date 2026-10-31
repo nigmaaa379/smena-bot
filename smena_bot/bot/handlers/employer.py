@@ -1,0 +1,225 @@
+"""Работодатель: создание смен."""
+from __future__ import annotations
+
+import logging
+from datetime import date, datetime
+
+from aiogram import F, Router
+from aiogram.filters.callback_data import CallbackData
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+
+from ...categories import CATEGORIES
+from ...services.container import Services
+from ...services.errors import DomainError
+from ...services.shifts import MAX_SLOTS, MAX_PAY, MIN_PAY, ShiftDraft
+from ...services.validation import parse_positive_int, parse_shift_date, parse_time_range
+from .. import keyboards as kb
+from ..states import CreateShift
+from ..texts import shift_card
+from .notifications import broadcast_new_shift, spawn
+
+log = logging.getLogger(__name__)
+
+
+class PublishCb(CallbackData, prefix="pub"):
+    ok: bool
+
+
+def _draft_from(data: dict) -> ShiftDraft:
+    return ShiftDraft(
+        title=data["title"], category=data["category"], city=data["city"], address=data["address"],
+        lat=data["lat"], lon=data["lon"], starts_at=datetime.fromisoformat(data["starts_at"]),
+        ends_at=datetime.fromisoformat(data["ends_at"]), pay=data["pay"], slots=data["slots"],
+        description=data.get("description", ""),
+    )
+
+
+async def start_create(message: Message, state: FSMContext, services: Services) -> None:
+    user = await services.users.get(message.from_user.id)
+    if user is None or not user.is_employer:
+        await message.answer("Эта функция доступна работодателям.")
+        return
+    if user.blocked:
+        await message.answer("🚫 Аккаунт компании заблокирован.")
+        return
+    if not user.verified:
+        await message.answer("⏳ Компания ещё на проверке — публиковать смены пока нельзя.")
+        return
+    await state.clear()
+    await state.set_state(CreateShift.title)
+    await state.update_data(city=user.city)
+    await message.answer(
+        "Новая смена. Как называется работа? Например: «Сборщик заказов», «Официант на банкет».",
+        reply_markup=kb.cancel_kb(),
+    )
+
+
+async def shift_title(message: Message, state: FSMContext) -> None:
+    title = " ".join(message.text.split())
+    if not 3 <= len(title) <= 100:
+        await message.answer("Название — от 3 до 100 символов.")
+        return
+    await state.update_data(title=title)
+    await state.set_state(CreateShift.category)
+    await message.answer("Категория работы:", reply_markup=kb.categories_kb())
+
+
+async def shift_category(call: CallbackQuery, callback_data: kb.CategoryCb, state: FSMContext) -> None:
+    await call.answer()
+    if callback_data.code not in CATEGORIES:
+        return
+    await state.update_data(category=callback_data.code)
+    await state.set_state(CreateShift.date)
+    await call.message.edit_text(f"Категория: {CATEGORIES[callback_data.code]} ✅")
+    await call.message.answer("Дата смены: ДД.ММ, «сегодня» или «завтра».")
+
+
+async def shift_date(message: Message, state: FSMContext, services: Services) -> None:
+    try:
+        day = parse_shift_date(message.text, services.clock.now().date())
+    except DomainError as err:
+        await message.answer(err.message)
+        return
+    await state.update_data(day=day.isoformat())
+    await state.set_state(CreateShift.time)
+    await message.answer("Время смены: ЧЧ:ММ-ЧЧ:ММ, например 08:00-20:00. Ночные смены — 20:00-08:00.")
+
+
+async def shift_time(message: Message, state: FSMContext, services: Services) -> None:
+    data = await state.get_data()
+    try:
+        start, end = parse_time_range(message.text, date.fromisoformat(data["day"]))
+        services.shifts.validate_time(start, end)
+    except DomainError as err:
+        await message.answer(err.message)
+        return
+    await state.update_data(starts_at=start.isoformat(), ends_at=end.isoformat())
+    await state.set_state(CreateShift.pay)
+    await message.answer("Оплата исполнителю за всю смену, ₽ (только число):")
+
+
+async def shift_pay(message: Message, state: FSMContext) -> None:
+    try:
+        pay = parse_positive_int(message.text, field="Оплата", min_value=MIN_PAY, max_value=MAX_PAY)
+    except DomainError as err:
+        await message.answer(err.message)
+        return
+    await state.update_data(pay=pay)
+    await state.set_state(CreateShift.slots)
+    await message.answer("Сколько человек нужно?")
+
+
+async def shift_slots(message: Message, state: FSMContext) -> None:
+    try:
+        slots = parse_positive_int(message.text, field="Количество мест", min_value=1, max_value=MAX_SLOTS)
+    except DomainError as err:
+        await message.answer(err.message)
+        return
+    await state.update_data(slots=slots)
+    await state.set_state(CreateShift.address)
+    data = await state.get_data()
+    await message.answer(f"Адрес объекта в городе {data['city']} (улица, дом, ориентир):")
+
+
+async def shift_address(message: Message, state: FSMContext) -> None:
+    address = " ".join(message.text.split())
+    if not 5 <= len(address) <= 200:
+        await message.answer("Адрес — от 5 до 200 символов.")
+        return
+    await state.update_data(address=address)
+    await state.set_state(CreateShift.location)
+    await message.answer(
+        "Отправьте геопозицию объекта: 📎 → Геопозиция → выберите точку на карте. "
+        "По ней исполнители отмечаются на смене.",
+        reply_markup=kb.location_kb(),
+    )
+
+
+async def shift_location(message: Message, state: FSMContext, services: Services) -> None:
+    data = await state.get_data()
+    lat, lon = message.location.latitude, message.location.longitude
+    try:
+        services.shifts.validate_location(data["city"], lat, lon)
+    except DomainError as err:
+        await message.answer(err.message)
+        return
+    await state.update_data(lat=lat, lon=lon)
+    await state.set_state(CreateShift.description)
+    await message.answer(
+        "Описание: что делать, требования, дресс-код, питание. Или отправьте «-», чтобы пропустить.",
+        reply_markup=kb.cancel_kb(),
+    )
+
+
+async def shift_location_text(message: Message) -> None:
+    await message.answer("Нужна именно геопозиция: 📎 → Геопозиция.", reply_markup=kb.location_kb())
+
+
+async def shift_description(message: Message, state: FSMContext, services: Services) -> None:
+    text = message.text.strip()
+    description = "" if text in {"-", "—"} else text
+    if len(description) > 1000:
+        await message.answer("Описание — не длиннее 1000 символов.")
+        return
+    await state.update_data(description=description)
+    await state.set_state(CreateShift.confirm)
+    draft = _draft_from(await state.get_data())
+    preview = shift_card(_PreviewShift(draft), show_slots=False)
+    await message.answer(
+        f"Проверьте смену:\n\n{preview}\n👥 Мест: {draft.slots}",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="✅ Опубликовать", callback_data=PublishCb(ok=True).pack()),
+            InlineKeyboardButton(text="✖️ Отменить", callback_data=PublishCb(ok=False).pack()),
+        ]]),
+    )
+
+
+async def shift_publish(call: CallbackQuery, callback_data: PublishCb, state: FSMContext, services: Services) -> None:
+    await call.answer()
+    if not callback_data.ok:
+        await state.clear()
+        await call.message.edit_text("Смена не опубликована.")
+        await call.message.answer("Главное меню компании 👇", reply_markup=kb.employer_menu())
+        return
+    try:
+        shift = await services.shifts.create(call.from_user.id, _draft_from(await state.get_data()))
+    except DomainError as err:
+        await call.message.answer(f"{err.message}\nНачните заново: «{kb.BTN_CREATE_SHIFT}».")
+        await state.clear()
+        return
+    await state.clear()
+    log.info("shift created id=%s employer=%s", shift.id, shift.employer_id)
+    await call.message.edit_text(f"✅ Смена опубликована (№{shift.id})\n\n" + shift_card(shift))
+    await call.message.answer("Исполнители уже видят смену в поиске 👇", reply_markup=kb.employer_menu())
+    spawn(broadcast_new_shift(call.bot, services, shift))
+
+
+class _PreviewShift:
+    """Адаптер черновика под shift_card."""
+
+    def __init__(self, draft: ShiftDraft) -> None:
+        self.__dict__.update(draft.__dict__)
+        self.slots = draft.slots
+        self.free_slots = draft.slots
+
+    @property
+    def hours(self) -> float:
+        return round((self.ends_at - self.starts_at).total_seconds() / 3600, 1)
+
+
+def create_router() -> Router:
+    router = Router(name="employer")
+    router.message.register(start_create, F.text == kb.BTN_CREATE_SHIFT)
+    router.message.register(shift_title, CreateShift.title, F.text)
+    router.callback_query.register(shift_category, kb.CategoryCb.filter(), CreateShift.category)
+    router.message.register(shift_date, CreateShift.date, F.text)
+    router.message.register(shift_time, CreateShift.time, F.text)
+    router.message.register(shift_pay, CreateShift.pay, F.text)
+    router.message.register(shift_slots, CreateShift.slots, F.text)
+    router.message.register(shift_address, CreateShift.address, F.text)
+    router.message.register(shift_location, CreateShift.location, F.location)
+    router.message.register(shift_location_text, CreateShift.location)
+    router.message.register(shift_description, CreateShift.description, F.text)
+    router.callback_query.register(shift_publish, PublishCb.filter(), CreateShift.confirm)
+    return router

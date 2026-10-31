@@ -59,3 +59,35 @@ def profile_text(user: User) -> str:
         f"{rating}\n"
         f"Статус: {status}"
     )
+
+
+WEEKDAYS = ("пн", "вт", "ср", "чт", "пт", "сб", "вс")
+
+
+def fmt_dt_range(start, end) -> str:
+    day = f"{start:%d.%m} ({WEEKDAYS[start.weekday()]})"
+    return f"{day}, {start:%H:%M}–{end:%H:%M}"
+
+
+def fmt_money(value: int) -> str:
+    return f"{value:,}".replace(",", " ") + " ₽"
+
+
+def shift_card(shift, *, employer=None, show_slots: bool = True) -> str:
+    from ..categories import category_title
+
+    lines = [
+        f"<b>{h(shift.title)}</b>",
+        category_title(shift.category),
+        f"🗓 {fmt_dt_range(shift.starts_at, shift.ends_at)} · {shift.hours:g} ч",
+        f"💰 {fmt_money(shift.pay)} за смену",
+        f"📍 {shift.city}, {h(shift.address)}",
+    ]
+    if employer is not None:
+        rating = f" · ⭐ {employer.rating}" if employer.rating is not None else ""
+        lines.append(f"🏢 {h(employer.display_name)}{rating}")
+    if show_slots:
+        lines.append(f"👥 Свободно мест: {shift.free_slots} из {shift.slots}")
+    if shift.description:
+        lines.append(f"\n{h(shift.description)}")
+    return "\n".join(lines)
