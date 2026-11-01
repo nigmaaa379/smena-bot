@@ -7,6 +7,7 @@ from aiohttp import web
 
 from ...models import Booking
 from ..context import ApiContext, ctx
+from ..escrow_views import booking_extras, run_payouts
 from ..guards import current_employer, current_user, current_worker
 from ..parsing import Fields, path_id, query_int, read_json
 from ..responses import ApiError, created, ok
@@ -24,13 +25,15 @@ async def _view(c: ApiContext, booking: Booking, worker_id: int) -> dict:
     shift = await c.services.shifts.require(booking.shift_id)
     employer = await c.services.users.get(shift.employer_id)
     rated = await c.services.ratings.has_rated(worker_id, booking.id)
-    return booking_json(booking, shift, c.tz, c.services.settings, employer=employer, contact=True, rated=rated)
+    return booking_json(booking, shift, c.tz, c.services.settings, employer=employer, contact=True, rated=rated,
+                        **await booking_extras(c, booking, shift, "worker"))
 
 
 async def _employer_view(c: ApiContext, booking: Booking, employer_id: int) -> dict:
     shift = await c.services.shifts.require(booking.shift_id)
     rated = await c.services.ratings.has_rated(employer_id, booking.id)
-    return booking_json(booking, shift, c.tz, c.services.settings, rated=rated)
+    return booking_json(booking, shift, c.tz, c.services.settings, rated=rated,
+                        **await booking_extras(c, booking, shift, "employer"))
 
 
 @routes.post("/api/v1/shifts/{id}/bookings")
@@ -108,6 +111,8 @@ async def confirm(request: web.Request) -> web.Response:
     employer = await current_employer(request)
     result = await c.services.attendance.confirm(employer.id, path_id(request))
     c.notify(c.notifier.booking_confirmed(result))
+    if c.services.escrow.enabled:
+        c.notify(run_payouts(c, result.booking.id))  # безопасная сделка: выплата исполнителю сразу
     return ok(await _employer_view(c, result.booking, employer.id))
 
 
@@ -136,4 +141,5 @@ async def earnings(request: web.Request) -> web.Response:
     c = ctx(request)
     worker = await current_worker(request)
     summary = await c.services.payouts.earnings(worker.id, recent=RECENT_PAYOUTS)
-    return ok(earnings_json(summary, worker, c.tz))
+    guaranteed = await c.services.escrow.guaranteed_for_worker(worker.id)
+    return ok(earnings_json(summary, worker, c.tz, guaranteed=guaranteed))

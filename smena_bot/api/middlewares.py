@@ -12,7 +12,7 @@ from .responses import ApiError, error_response, unauthorized
 log = logging.getLogger(__name__)
 
 DOMAIN_STATUS = {"not_found": 404, "forbidden": 403, "conflict": 409, "rule_violation": 422,
-                 "login_denied": 403, "login_expired": 410}
+                 "login_denied": 403, "login_expired": 410, "payment_unavailable": 502}
 HTTP_CODES = {400: "bad_request", 404: "not_found", 405: "method_not_allowed", 413: "payload_too_large",
               415: "unsupported_media_type"}
 SECURITY_HEADERS = {

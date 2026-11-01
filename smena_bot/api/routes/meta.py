@@ -6,6 +6,7 @@ from aiohttp import web
 from ...categories import CATEGORIES, plain_title
 from ...regions import CITY_COORDS, MAX_DISTANCE_FROM_CITY_KM, REGIONS
 from ...services import bookings, shifts
+from ...services.escrow import EMPLOYER_REASONS, MAX_COMMENT, MIN_COMMENT, WORKER_REASONS
 from ..context import ctx
 from ..responses import ok
 
@@ -46,6 +47,19 @@ def meta_payload(settings, tz_name: str, bot_username: str) -> dict:
             "max_pay": shifts.MAX_PAY,
             "max_slots": shifts.MAX_SLOTS,
             "max_distance_from_city_km": MAX_DISTANCE_FROM_CITY_KM,
+        },
+        "escrow": {
+            "enabled": settings.escrow_enabled,
+            "required": settings.funding_required,
+            "fee_pct": settings.escrow_fee_pct,
+            "auto_release_h": settings.auto_confirm_after_h,
+            "dispute_window_h": settings.dispute_window_h,
+            "comment_min": MIN_COMMENT,
+            "comment_max": MAX_COMMENT,
+        },
+        "dispute_reasons": {
+            "worker": [{"code": k, "title": v} for k, v in WORKER_REASONS.items()],
+            "employer": [{"code": k, "title": v} for k, v in EMPLOYER_REASONS.items()],
         },
         "consent_text": CONSENT_TEXT,
         "timezone": tz_name,

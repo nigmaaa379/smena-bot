@@ -41,13 +41,16 @@ async def seed(services: Services) -> None:
     await users.register_employer(EMPLOYER, company_name="ООО Ромашка", contact_name="Анна Смирнова",
                                   phone="+79787654321", city="Симферополь", inn="7707083893")
     await users.verify_employer(EMPLOYER)
+    await users.set_payout_bank(WORKER, "Сбербанк")
     base = services.clock.now().replace(minute=0, second=0) + timedelta(hours=1)
     for title, category, city, address, (lat, lon), in_hours, hours, pay, slots in SHIFTS:
         start = base + timedelta(hours=in_hours)
-        await services.shifts.create(EMPLOYER, ShiftDraft(
+        shift = await services.shifts.create(EMPLOYER, ShiftDraft(
             title=title, category=category, city=city, address=address, lat=lat, lon=lon,
             starts_at=start, ends_at=start + timedelta(hours=hours), pay=pay, slots=slots,
             description="Демо-смена для разработки приложения."))
+        if services.escrow.enabled:
+            await services.escrow.start_funding(EMPLOYER, shift.id)  # фейковая оплата проходит сразу
 
 
 async def auto_approve(services: Services, telegram_id: int) -> None:
@@ -67,10 +70,11 @@ async def main() -> None:
     parser.add_argument("--db", default=":memory:")
     parser.add_argument("--auto-approve-as", type=int, default=None)
     parser.add_argument("--no-seed", action="store_true")
+    parser.add_argument("--no-escrow", action="store_true", help="без безопасной сделки (выплаты вручную)")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     settings = Settings(bot_token="dev", db_path=args.db, admin_ids=frozenset({ADMIN}), api_rate_limit=10_000,
-                        api_login_rate_limit=1_000)
+                        api_login_rate_limit=1_000, payment_provider="" if args.no_escrow else "fake")
     db = Database(args.db)
     await db.connect()
     services = Services.build(db, Clock(settings.timezone), settings)
