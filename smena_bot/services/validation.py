@@ -59,6 +59,19 @@ def clean_name(raw: str, *, field: str = "Имя", max_len: int = 100) -> str:
     return name
 
 
+_BANK_RE = re.compile(r"^[0-9A-Za-zА-Яа-яЁё «»\"'().\-]+$")
+
+
+def clean_bank_name(raw: str) -> str:
+    """Название банка для СБП. Номер карты не храним — переводим по номеру телефона."""
+    bank = clean_name(raw, field="Название банка", max_len=40)
+    if not _BANK_RE.match(bank):
+        raise DomainError("Название банка: только буквы, цифры, пробелы и дефис.")
+    if sum(ch.isdigit() for ch in bank) >= 6:
+        raise DomainError("Не присылайте номер карты или счёта — достаточно названия банка.")
+    return bank
+
+
 def parse_birth_date(raw: str, today: date, *, min_age: int = 18) -> date:
     try:
         born = datetime.strptime(raw.strip(), "%d.%m.%Y").date()

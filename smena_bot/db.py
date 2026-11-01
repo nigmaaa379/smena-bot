@@ -89,6 +89,13 @@ CREATE TABLE IF NOT EXISTS ratings (
 MIGRATIONS: list[str] = [
     # 1: код для отметки прихода без геопозиции
     "ALTER TABLE shifts ADD COLUMN checkin_code TEXT NOT NULL DEFAULT ''",
+    # 2: банк для выплат по СБП и аудит отметки «выплачено»
+    """
+    ALTER TABLE users ADD COLUMN payout_bank TEXT;
+    ALTER TABLE payouts ADD COLUMN paid_by INTEGER;
+    CREATE INDEX IF NOT EXISTS idx_payouts_worker ON payouts(worker_id, status);
+    CREATE INDEX IF NOT EXISTS idx_payouts_status ON payouts(status, created_at);
+    """,
 ]
 
 

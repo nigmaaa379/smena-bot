@@ -26,6 +26,7 @@ class User:
     notify_new: bool
     rating_sum: int
     rating_count: int
+    payout_bank: str | None = None
 
     @property
     def is_worker(self) -> bool:
@@ -51,6 +52,7 @@ class User:
             company_name=row["company_name"], verified=bool(row["verified"]),
             blocked=bool(row["blocked"]), strikes=row["strikes"], notify_new=bool(row["notify_new"]),
             rating_sum=row["rating_sum"], rating_count=row["rating_count"],
+            payout_bank=row["payout_bank"],
         )
 
 
@@ -126,11 +128,12 @@ class Payout:
     status: str
     created_at: datetime
     paid_at: datetime | None
+    paid_by: int | None = None
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> "Payout":
         return cls(
             id=row["id"], booking_id=row["booking_id"], worker_id=row["worker_id"],
             amount=row["amount"], status=row["status"], created_at=_dt(row["created_at"]),
-            paid_at=_dt(row["paid_at"]),
+            paid_at=_dt(row["paid_at"]), paid_by=row["paid_by"],
         )

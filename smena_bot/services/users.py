@@ -6,7 +6,7 @@ from ..db import Database
 from ..models import User
 from ..regions import region_of
 from .errors import DomainError
-from .validation import clean_inn, clean_name, normalize_phone, parse_birth_date
+from .validation import clean_bank_name, clean_inn, clean_name, normalize_phone, parse_birth_date
 
 
 class UserService:
@@ -106,7 +106,7 @@ class UserService:
             raise DomainError("У вас есть невыплаченные смены. Удалить аккаунт можно после выплаты.")
         await self.db.execute(
             """UPDATE users SET deleted = 1, blocked = 1, notify_new = 0,
-                      full_name = 'Удалённый пользователь', phone = '', inn = '',
+                      full_name = 'Удалённый пользователь', phone = '', inn = '', payout_bank = NULL,
                       birth_date = NULL, company_name = CASE WHEN company_name IS NULL THEN NULL
                                                          ELSE 'Удалённая компания' END
                WHERE id = ?""",
@@ -121,6 +121,11 @@ class UserService:
 
     async def set_notify(self, user_id: int, enabled: bool) -> None:
         await self.db.execute("UPDATE users SET notify_new = ? WHERE id = ?", (int(enabled), user_id))
+
+    async def set_payout_bank(self, user_id: int, raw: str) -> User:
+        bank = clean_bank_name(raw)
+        await self.db.execute("UPDATE users SET payout_bank = ? WHERE id = ? AND role = 'worker'", (bank, user_id))
+        return await self.require(user_id)
 
     async def list_unverified_employers(self) -> list[User]:
         rows = await self.db.fetchall(

@@ -34,3 +34,7 @@ class CreateShift(StatesGroup):
 
 class CheckIn(StatesGroup):
     waiting = State()
+
+
+class PayoutBank(StatesGroup):
+    waiting = State()
