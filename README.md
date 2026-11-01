@@ -80,10 +80,49 @@ Telegram-бот сменной подработки по модели Яндек
 smena_bot/
   config.py, clock.py, db.py (схема + миграции), models.py, regions.py, categories.py, geo.py
   services/   бизнес-логика без Telegram: users, shifts, bookings, attendance, payouts, ratings, stats
-  bot/        aiogram 3: app (диспетчер, антифлуд, ошибки), handlers/*, keyboards, texts, states, scheduler
-  __main__.py точка входа: polling + планировщик, корректная остановка
-tests/        151 тест: сервисы + сквозные сценарии через настоящий Dispatcher с подменённой сетью
+  bot/        aiogram 3: app (диспетчер, антифлуд, ошибки), handlers/*, keyboards, texts, messages, notifier, scheduler
+  api/        REST API для iOS-приложения (aiohttp): middlewares, guards, parsing, serializers, routes/*
+  __main__.py точка входа: polling + планировщик + API (если задан API_PORT), корректная остановка
+scripts/dev_api.py  локальный API с демо-данными для разработки приложения (не для продакшена)
+tests/        215 тестов: сервисы, сквозные сценарии бота, все эндпоинты API
 ```
+
+## REST API для iOS-приложения
+
+Приложение [`smena-ios`](https://github.com/nigmaaa379/smena-ios) работает с теми же сменами, записями и выплатами,
+что и бот: аккаунт общий, уведомления второй стороне по-прежнему приходят в Telegram.
+
+**Вход** — через бота, без SMS и паролей:
+1. `POST /api/v1/auth/logins` → `id`, `secret`, `deep_link` (`t.me/<бот>?start=login_<id>`).
+2. Пользователь открывает ссылку и нажимает «✅ Войти» в боте.
+3. Приложение опрашивает `POST /api/v1/auth/logins/{id}/session` с `secret`: `202` — ждём, `201` — токен сессии.
+
+В базе хранятся только SHA-256 секрета входа и токена; сессия живёт `SESSION_TTL_DAYS` дней, выход — `DELETE /api/v1/auth/session`.
+
+**Формат**: `{"data": ...}` (+ `meta` для списков) или `{"error": {"code", "message", "details"}}`.
+Коды: `400` запрос, `401` нет сессии, `403` нет прав / `registration_required`, `404`, `409` конфликт состояния,
+`410` вход истёк, `422` правило или поле формы (`details[].field`), `429` лимит (`Retry-After`).
+Время — ISO 8601 со смещением (`+03:00`).
+
+| Метод | Путь | Кто |
+|---|---|---|
+| GET | `/api/v1/health`, `/api/v1/meta` (регионы, категории, правила, текст согласия) | все |
+| POST | `/api/v1/auth/logins`, `/api/v1/auth/logins/{id}/session`; DELETE `/api/v1/auth/session` | все |
+| GET, PATCH, DELETE | `/api/v1/me` · POST `/api/v1/me/registration` | вошедший |
+| GET | `/api/v1/shifts?city=&category=&limit=&offset=` · `/api/v1/shifts/{id}` | вошедший |
+| POST | `/api/v1/shifts/{id}/bookings` · GET `/api/v1/me/bookings?scope=active\|all` · GET `/api/v1/me/earnings` | исполнитель |
+| POST | `/api/v1/bookings/{id}/cancel`, `/check-in` (`lat`,`lon` или `code`), `/check-out` | исполнитель |
+| POST | `/api/v1/shifts` · `/api/v1/shifts/{id}/cancel` · GET `/api/v1/me/shifts` · `/api/v1/shifts/{id}/bookings` | компания |
+| POST | `/api/v1/bookings/{id}/confirm`, `/no-show` | компания |
+| POST | `/api/v1/bookings/{id}/ratings` | обе стороны |
+| GET/POST | `/api/v1/admin/stats`, `/employers`, `/employers/{id}/verify\|reject`, `/users/{id}/block\|unblock`, `/payouts`, `/payouts/{id}/mark-paid` | ADMIN_IDS |
+
+**Запуск**: `API_PORT=8080` в `.env` — API стартует вместе с ботом на `API_HOST` (по умолчанию `127.0.0.1`).
+Наружу — только через reverse-proxy с TLS (Caddy/nginx) и `API_TRUST_PROXY=1`, например Caddy:
+`api.example.ru { reverse_proxy 127.0.0.1:8080 }`.
+
+**Локально для разработки приложения**: `python scripts/dev_api.py --port 8080 --auto-approve-as 100`
+(демо-данные, вход подтверждается автоматически от имени исполнителя 100; 200 — компания, 999 — админ).
 
 ## Тесты
 
@@ -101,6 +140,9 @@ pytest -q
 - Отметка: пересланные геопозиции отклоняются, коды сравниваются через `hmac.compare_digest`, изменение статусов атомарное.
 - CSV-выгрузка защищена от формульных инъекций; номера карт не хранятся — выплаты по СБП на номер телефона.
 - ПДн (152-ФЗ): явное согласие, `/delete_me` — обезличивание с сохранением истории, в логах только Telegram ID. Токен — только в переменных окружения.
+- API: Bearer-сессии (в БД только хэши), лимиты на сессию/IP и на создание входов, тело запроса до 64 КБ,
+  проверка каждого поля, ИНН в профиле маскируется, телефоны и коды отметки видит только нужная сторона,
+  ошибки без внутренних деталей, заголовки `Cache-Control: no-store`, `nosniff`, CSP. После 5 неверных кодов отметки — только геопозиция.
 
 ## Ограничения и что нужно для запуска в продакшене
 

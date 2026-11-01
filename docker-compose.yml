@@ -4,6 +4,10 @@ services:
     env_file: .env
     environment:
       DB_PATH: /data/smena.db
+      # API внутри контейнера слушает все интерфейсы, наружу публикуется только на localhost хоста
+      API_HOST: 0.0.0.0
+    ports:
+      - "127.0.0.1:8080:8080"
     volumes:
       - ./data:/data
     restart: unless-stopped
