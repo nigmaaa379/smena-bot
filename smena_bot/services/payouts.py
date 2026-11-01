@@ -13,7 +13,7 @@ from ..clock import Clock
 from ..config import Settings
 from ..db import Database
 from ..models import Payout, Shift, User
-from .errors import DomainError
+from .errors import ConflictError, NotFoundError, PermissionDeniedError
 from .shifts import ShiftService
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
@@ -98,7 +98,7 @@ class PayoutService:
     # --- администрирование ---------------------------------------------------------------
     def _require_admin(self, admin_id: int) -> None:
         if admin_id not in self.settings.admin_ids:
-            raise DomainError("Недостаточно прав.")
+            raise PermissionDeniedError("Недостаточно прав.")
 
     async def mark_paid(self, admin_id: int, payout_id: int) -> PayoutView:
         self._require_admin(admin_id)
@@ -108,9 +108,9 @@ class PayoutService:
         )
         view = await self.get(payout_id)
         if view is None:
-            raise DomainError("Выплата не найдена.")
+            raise NotFoundError("Выплата не найдена.")
         if changed != 1:
-            raise DomainError("Выплата уже отмечена как переведённая.")
+            raise ConflictError("Выплата уже отмечена как переведённая.")
         return view
 
     async def export_pending_csv(self, admin_id: int) -> tuple[bytes, int]:

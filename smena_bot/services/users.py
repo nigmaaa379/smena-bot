@@ -5,7 +5,7 @@ from ..config import Settings
 from ..db import Database
 from ..models import User
 from ..regions import region_of
-from .errors import DomainError
+from .errors import ConflictError, DomainError, NotFoundError
 from .validation import clean_bank_name, clean_inn, clean_name, normalize_phone, parse_birth_date
 
 
@@ -22,7 +22,7 @@ class UserService:
     async def require(self, user_id: int) -> User:
         user = await self.get(user_id)
         if user is None:
-            raise DomainError("Сначала зарегистрируйтесь: /start")
+            raise NotFoundError("Сначала зарегистрируйтесь: /start")
         return user
 
     def _region(self, city: str) -> str:
@@ -33,7 +33,7 @@ class UserService:
 
     async def _ensure_new(self, user_id: int) -> None:
         if await self.get(user_id) is not None:
-            raise DomainError("Вы уже зарегистрированы.")
+            raise ConflictError("Вы уже зарегистрированы.")
         # Если пользователь ранее удалил аккаунт — освобождаем id под новую регистрацию,
         # сохраняя обезличенную историю смен под служебным отрицательным id.
         deleted = await self.db.fetchone("SELECT id FROM users WHERE id = ? AND deleted = 1", (user_id,))
@@ -101,9 +101,9 @@ class UserService:
             "SELECT COUNT(*) AS n FROM payouts WHERE worker_id = ? AND status = 'pending'", (user_id,)
         )
         if active["n"] or open_shifts["n"]:
-            raise DomainError("Сначала завершите или отмените активные смены.")
+            raise ConflictError("Сначала завершите или отмените активные смены.")
         if unpaid["n"]:
-            raise DomainError("У вас есть невыплаченные смены. Удалить аккаунт можно после выплаты.")
+            raise ConflictError("У вас есть невыплаченные смены. Удалить аккаунт можно после выплаты.")
         await self.db.execute(
             """UPDATE users SET deleted = 1, blocked = 1, notify_new = 0,
                       full_name = 'Удалённый пользователь', phone = '', inn = '', payout_bank = NULL,

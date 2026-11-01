@@ -46,3 +46,12 @@ def fast_broadcast(monkeypatch):
     from smena_bot.bot.handlers import notifications
 
     monkeypatch.setattr(notifications, "BROADCAST_DELAY_S", 0)
+
+
+@pytest.fixture
+async def api(services):
+    from tests.api_client import ApiClient
+
+    client = await ApiClient.start(services)
+    yield client
+    await client.close()

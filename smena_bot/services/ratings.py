@@ -9,7 +9,7 @@ from ..config import Settings
 from ..db import Database
 from ..models import Shift
 from .bookings import BookingService
-from .errors import DomainError
+from .errors import ConflictError, DomainError, NotFoundError
 from .shifts import ShiftService
 
 
@@ -37,9 +37,9 @@ class RatingService:
         booking = await self.bookings.get(booking_id)
         shift = await self.shifts.get(booking.shift_id) if booking else None
         if booking is None or shift is None or from_id not in (booking.worker_id, shift.employer_id):
-            raise DomainError("Запись не найдена.")  # не раскрываем чужие записи
+            raise NotFoundError("Запись не найдена.")  # не раскрываем чужие записи
         if booking.status != "completed":
-            raise DomainError("Оценить можно только подтверждённую смену.")
+            raise ConflictError("Оценить можно только подтверждённую смену.")
         if self.clock.now() > shift.ends_at + timedelta(days=self.settings.rating_window_days):
             raise DomainError("Срок для оценки этой смены истёк.")
         to_id = shift.employer_id if from_id == booking.worker_id else booking.worker_id
@@ -49,7 +49,7 @@ class RatingService:
             (booking.id, from_id, to_id, score, self.clock.now().isoformat()),
         )
         if changed != 1:
-            raise DomainError("Вы уже оценили эту смену.")
+            raise ConflictError("Вы уже оценили эту смену.")
         return RatingResult(booking.id, from_id, to_id, score, shift)
 
     async def has_rated(self, from_id: int, booking_id: int) -> bool:

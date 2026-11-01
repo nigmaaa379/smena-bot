@@ -11,7 +11,7 @@ from ..db import Database
 from ..geo import distance_m
 from ..models import Shift
 from ..regions import CITY_COORDS, MAX_DISTANCE_FROM_CITY_KM, region_of
-from .errors import DomainError
+from .errors import DomainError, NotFoundError, PermissionDeniedError
 from .users import UserService
 
 MIN_LEAD = timedelta(hours=1)        # смену нельзя опубликовать менее чем за час до начала
@@ -89,11 +89,11 @@ class ShiftService:
     async def _require_active_employer(self, employer_id: int):
         employer = await self.users.require(employer_id)
         if not employer.is_employer:
-            raise DomainError("Создавать смены могут только работодатели.")
+            raise PermissionDeniedError("Создавать смены могут только работодатели.")
         if employer.blocked:
-            raise DomainError("Аккаунт компании заблокирован.")
+            raise PermissionDeniedError("Аккаунт компании заблокирован.")
         if not employer.verified:
-            raise DomainError("Компания ещё на проверке — публиковать смены пока нельзя.")
+            raise PermissionDeniedError("Компания ещё на проверке — публиковать смены пока нельзя.")
         return employer
 
     # --- команды -------------------------------------------------------------
@@ -121,7 +121,7 @@ class ShiftService:
     async def require(self, shift_id: int) -> Shift:
         shift = await self.get(shift_id)
         if shift is None:
-            raise DomainError("Смена не найдена.")
+            raise NotFoundError("Смена не найдена.")
         return shift
 
     async def list_open(
