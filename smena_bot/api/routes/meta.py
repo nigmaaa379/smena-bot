@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from aiohttp import web
 
-from ...categories import CATEGORIES
+from ...categories import CATEGORIES, plain_title
 from ...regions import CITY_COORDS, MAX_DISTANCE_FROM_CITY_KM, REGIONS
 from ...services import bookings, shifts
 from ..context import ctx
@@ -20,12 +20,6 @@ CONSENT_TEXT = (
 )
 
 
-def plain_title(title: str) -> str:
-    """Названия категорий в боте начинаются с эмодзи; в приложении — свои иконки."""
-    head, _, rest = title.partition(" ")
-    return rest if rest and not head.isalnum() else title
-
-
 def meta_payload(settings, tz_name: str, bot_username: str) -> dict:
     return {
         "regions": [
@@ -34,7 +28,7 @@ def meta_payload(settings, tz_name: str, bot_username: str) -> dict:
             ]}
             for region, cities in REGIONS.items()
         ],
-        "categories": [{"code": code, "title": plain_title(title)} for code, title in CATEGORIES.items()],
+        "categories": [{"code": code, "title": plain_title(code)} for code in CATEGORIES],
         "rules": {
             "free_cancel_hours": settings.free_cancel_hours,
             "max_strikes": settings.max_strikes,

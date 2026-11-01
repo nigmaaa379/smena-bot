@@ -1,8 +1,10 @@
 """Преобразование доменных объектов в JSON. Наружу — только то, что нужно экрану."""
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
+
+from ..categories import plain_title
 
 
 def iso(value: datetime | None, tz: ZoneInfo) -> str | None:
@@ -49,4 +51,71 @@ def me_json(telegram_id: int, user, settings) -> dict:
         "is_admin": telegram_id in settings.admin_ids,
         "registered": user is not None,
         "profile": profile_json(user, settings) if user else None,
+    }
+
+
+def shift_json(shift, tz: ZoneInfo, *, employer=None, owner: bool = False) -> dict:
+    data = {
+        "id": shift.id,
+        "title": shift.title,
+        "category": shift.category,
+        "category_title": plain_title(shift.category),
+        "region": shift.region,
+        "city": shift.city,
+        "address": shift.address,
+        "lat": shift.lat,
+        "lon": shift.lon,
+        "starts_at": iso(shift.starts_at, tz),
+        "ends_at": iso(shift.ends_at, tz),
+        "hours": shift.hours,
+        "pay": shift.pay,
+        "slots": shift.slots,
+        "booked": shift.booked,
+        "free_slots": shift.free_slots,
+        "description": shift.description,
+        "status": shift.status,
+    }
+    if employer is not None:
+        data["employer"] = {"name": employer.display_name, "rating": employer.rating,
+                            "rating_count": employer.rating_count}
+    if owner:
+        data["checkin_code"] = shift.checkin_code  # код видит только работодатель — показывает на объекте
+    return data
+
+
+def booking_json(booking, shift, tz: ZoneInfo, settings, *, employer=None, contact: bool = False,
+                 rated: bool | None = None, embed_shift: bool = True) -> dict:
+    data = {
+        "id": booking.id,
+        "shift_id": booking.shift_id,
+        "status": booking.status,
+        "created_at": iso(booking.created_at, tz),
+        "cancelled_at": iso(booking.cancelled_at, tz),
+        "checkin_at": iso(booking.checkin_at, tz),
+        "checkout_at": iso(booking.checkout_at, tz),
+        "checkin_opens_at": iso(shift.starts_at - timedelta(minutes=settings.checkin_before_min), tz),
+        "checkin_closes_at": iso(shift.starts_at + timedelta(minutes=settings.checkin_after_min), tz),
+        "free_cancel_until": iso(shift.starts_at - timedelta(hours=settings.free_cancel_hours), tz),
+        "rate_until": iso(shift.ends_at + timedelta(days=settings.rating_window_days), tz),
+    }
+    if rated is not None:
+        data["rated"] = rated
+    if embed_shift:
+        data["shift"] = shift_json(shift, tz, employer=employer)
+    if contact and employer is not None and booking.status in ("booked", "checked_in", "checked_out"):
+        data["employer_phone"] = employer.phone  # телефон работодателя — только записанному исполнителю
+    return data
+
+
+def roster_json(entry, tz: ZoneInfo, *, rated: bool) -> dict:
+    booking, worker = entry.booking, entry.worker
+    return {
+        "id": booking.id,
+        "status": booking.status,
+        "created_at": iso(booking.created_at, tz),
+        "checkin_at": iso(booking.checkin_at, tz),
+        "checkout_at": iso(booking.checkout_at, tz),
+        "rated": rated,
+        "worker": {"name": worker.full_name, "phone": worker.phone, "rating": worker.rating,
+                   "rating_count": worker.rating_count, "strikes": worker.strikes},
     }

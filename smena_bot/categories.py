@@ -13,3 +13,10 @@ CATEGORIES: dict[str, str] = {
 
 def category_title(code: str) -> str:
     return CATEGORIES.get(code, code)
+
+
+def plain_title(code: str) -> str:
+    """Название без эмодзи — для приложения, где у категорий свои иконки."""
+    title = category_title(code)
+    head, _, rest = title.partition(" ")
+    return rest if rest and not head.isalnum() else title

@@ -63,6 +63,14 @@ class BookingService:
             raise NotFoundError("Запись не найдена.")
         return booking
 
+    async def find_for_worker(self, worker_id: int, shift_id: int) -> Booking | None:
+        """Последняя запись исполнителя на смену (в любом статусе) — для карточки смены."""
+        row = await self.db.fetchone(
+            "SELECT * FROM bookings WHERE worker_id = ? AND shift_id = ? ORDER BY id DESC LIMIT 1",
+            (worker_id, shift_id),
+        )
+        return Booking.from_row(row) if row else None
+
     # --- запись ---------------------------------------------------------------
     async def book(self, worker_id: int, shift_id: int) -> Booking:
         worker = await self.users.require(worker_id)
