@@ -54,7 +54,7 @@ def me_json(telegram_id: int, user, settings) -> dict:
     }
 
 
-def shift_json(shift, tz: ZoneInfo, *, employer=None, owner: bool = False) -> dict:
+def shift_json(shift, tz: ZoneInfo, *, employer=None, owner: bool = False, funding: dict | None = None) -> dict:
     data = {
         "id": shift.id,
         "title": shift.title,
@@ -74,7 +74,10 @@ def shift_json(shift, tz: ZoneInfo, *, employer=None, owner: bool = False) -> di
         "free_slots": shift.free_slots,
         "description": shift.description,
         "status": shift.status,
+        "funded": shift.funded,  # «Оплата гарантирована»: деньги внесены до начала смены
     }
+    if funding is not None:
+        data["funding"] = funding
     if employer is not None:
         data["employer"] = {"name": employer.display_name, "rating": employer.rating,
                             "rating_count": employer.rating_count}
@@ -84,7 +87,8 @@ def shift_json(shift, tz: ZoneInfo, *, employer=None, owner: bool = False) -> di
 
 
 def booking_json(booking, shift, tz: ZoneInfo, settings, *, employer=None, contact: bool = False,
-                 rated: bool | None = None, embed_shift: bool = True) -> dict:
+                 rated: bool | None = None, embed_shift: bool = True, escrow: dict | None = None,
+                 dispute: dict | None = None) -> dict:
     data = {
         "id": booking.id,
         "shift_id": booking.shift_id,
@@ -97,6 +101,8 @@ def booking_json(booking, shift, tz: ZoneInfo, settings, *, employer=None, conta
         "checkin_closes_at": iso(shift.starts_at + timedelta(minutes=settings.checkin_after_min), tz),
         "free_cancel_until": iso(shift.starts_at - timedelta(hours=settings.free_cancel_hours), tz),
         "rate_until": iso(shift.ends_at + timedelta(days=settings.rating_window_days), tz),
+        "escrow": escrow,
+        "dispute": dispute,
     }
     if rated is not None:
         data["rated"] = rated
@@ -107,9 +113,12 @@ def booking_json(booking, shift, tz: ZoneInfo, settings, *, employer=None, conta
     return data
 
 
-def roster_json(entry, tz: ZoneInfo, *, rated: bool) -> dict:
+def roster_json(entry, tz: ZoneInfo, *, rated: bool, escrow: dict | None = None,
+                dispute: dict | None = None) -> dict:
     booking, worker = entry.booking, entry.worker
     return {
+        "escrow": escrow,
+        "dispute": dispute,
         "id": booking.id,
         "status": booking.status,
         "created_at": iso(booking.created_at, tz),
@@ -129,12 +138,14 @@ def payout_json(view, tz: ZoneInfo) -> dict:
         "status": payout.status,
         "created_at": iso(payout.created_at, tz),
         "paid_at": iso(payout.paid_at, tz),
+        "error": payout.payout_error if payout.status == "pending" else None,
         "shift": {"id": shift.id, "title": shift.title, "starts_at": iso(shift.starts_at, tz)},
     }
 
 
-def earnings_json(earnings, user, tz: ZoneInfo) -> dict:
+def earnings_json(earnings, user, tz: ZoneInfo, *, guaranteed: int = 0) -> dict:
     return {
+        "guaranteed": guaranteed,
         "pending": earnings.pending,
         "paid": earnings.paid,
         "month": earnings.month,
@@ -185,3 +196,69 @@ def stats_json(stats) -> dict:
         "payouts_paid_30d": stats.payouts_paid_30d,
         "workers_by_region": stats.workers_by_region,
     }
+
+
+# --- безопасная сделка -----------------------------------------------------------------------
+
+def funding_json(funding, tz: ZoneInfo) -> dict:
+    deposit, quote = funding.deposit, funding.quote
+    return {
+        "required": funding.required,
+        "status": funding.status,  # unfunded | pending | funded | settled
+        "amount": quote.amount,
+        "fee": quote.fee,
+        "total": quote.total,
+        "confirmation_url": deposit.confirmation_url if deposit and deposit.status == "pending" else None,
+        "paid_at": iso(deposit.paid_at, tz) if deposit else None,
+        "refunded_amount": deposit.refunded_amount if deposit and deposit.status == "settled" else None,
+    }
+
+
+def escrow_json(state, tz: ZoneInfo, *, can_dispute: bool = False) -> dict:
+    return {
+        "status": state.status,  # held | disputed | released | paid | refunded | returned
+        "amount": state.amount,
+        "release_at": iso(state.release_at, tz),
+        "payout_status": state.payout_status,
+        "payout_error": state.payout_error,
+        "can_dispute": can_dispute,
+    }
+
+
+def dispute_json(dispute, tz: ZoneInfo) -> dict:
+    from ..services.escrow import EMPLOYER_REASONS, WORKER_REASONS
+
+    reasons = WORKER_REASONS if dispute.opened_role == "worker" else EMPLOYER_REASONS
+    return {
+        "id": dispute.id,
+        "booking_id": dispute.booking_id,
+        "opened_by": dispute.opened_role,
+        "reason": dispute.reason,
+        "reason_title": reasons.get(dispute.reason, dispute.reason),
+        "comment": dispute.comment,
+        "status": dispute.status,
+        "resolution": dispute.resolution,
+        "worker_amount": dispute.worker_amount,
+        "resolution_comment": dispute.resolution_comment,
+        "created_at": iso(dispute.created_at, tz),
+        "resolved_at": iso(dispute.resolved_at, tz),
+    }
+
+
+def _party(user) -> dict | None:
+    if user is None:
+        return None
+    return {"id": user.id, "name": user.display_name, "phone": user.phone}
+
+
+def admin_dispute_json(view, tz: ZoneInfo) -> dict:
+    data = dispute_json(view.dispute, tz)
+    booking, shift = view.booking, view.shift
+    data["booking"] = {"id": booking.id, "status": booking.status, "checkin_at": iso(booking.checkin_at, tz),
+                       "checkout_at": iso(booking.checkout_at, tz)}
+    data["shift"] = {"id": shift.id, "title": shift.title, "city": shift.city, "address": shift.address,
+                     "starts_at": iso(shift.starts_at, tz), "ends_at": iso(shift.ends_at, tz), "pay": shift.pay,
+                     "funded": shift.funded}
+    data["worker"] = _party(view.worker)
+    data["employer"] = _party(view.employer)
+    return data

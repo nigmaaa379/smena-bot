@@ -40,3 +40,47 @@ def booking_confirmed(result) -> str:
 def payout_paid(view) -> str:
     return (f"💸 Выплата {fmt_money(view.payout.amount)} за смену «{h(view.shift.title)}» "
             f"{view.shift.starts_at:%d.%m} отправлена по СБП. Проверьте поступление в банке.")
+
+
+# --- безопасная сделка -----------------------------------------------------------------------
+
+def funding_request(shift, quote) -> str:
+    fee = f" + комиссия сервиса {fmt_money(quote.fee)}" if quote.fee else ""
+    return (f"💳 Оплатите смену «{h(shift.title)}», чтобы её увидели исполнители.\n"
+            f"К оплате: {fmt_money(quote.total)} (оплата {shift.slots} × {fmt_money(shift.pay)}{fee}).\n\n"
+            "🛡 Безопасная сделка: деньги хранятся у платёжного партнёра НаСмену. Исполнитель получит оплату "
+            "только после того, как вы подтвердите смену. Неиспользованное вернётся вам.")
+
+
+def shift_funded(shift) -> str:
+    return (f"✅ Оплата смены «{h(shift.title)}» {shift.starts_at:%d.%m %H:%M} получена. "
+            "Смена опубликована — исполнители уже видят её с отметкой «Оплата гарантирована».")
+
+
+def dispute_opened(view, *, for_admin: bool = False) -> str:
+    from ..services.escrow import EMPLOYER_REASONS, WORKER_REASONS
+
+    d, s = view.dispute, view.shift
+    reasons = WORKER_REASONS if d.opened_role == "worker" else EMPLOYER_REASONS
+    who = "Исполнитель" if d.opened_role == "worker" else "Работодатель"
+    text = (f"⚖️ {who} открыл спор по смене «{h(s.title)}» {s.starts_at:%d.%m %H:%M}.\n"
+            f"Причина: {h(reasons.get(d.reason, d.reason))}\n«{h(d.comment)}»\n\n")
+    if for_admin:
+        worker = view.worker.full_name if view.worker else "—"
+        employer = view.employer.display_name if view.employer else "—"
+        return text + (f"Исполнитель: {h(worker)}; работодатель: {h(employer)}; сумма: {fmt_money(s.pay)}.\n"
+                       f"Спор №{d.id} — решите в приложении: «Админка → Споры».")
+    return text + "💰 Оплата заморожена до решения поддержки НаСмену. Мы свяжемся с обеими сторонами."
+
+
+def dispute_resolved(view) -> str:
+    d, s = view.dispute, view.shift
+    amount = d.worker_amount or 0
+    if d.resolution == "worker":
+        outcome = f"исполнитель получает полную оплату {fmt_money(amount)}"
+    elif d.resolution == "employer":
+        outcome = "оплата возвращается работодателю"
+    else:
+        outcome = f"исполнитель получает {fmt_money(amount)}, остаток возвращается работодателю"
+    note = f"\nКомментарий: {h(d.resolution_comment)}" if d.resolution_comment else ""
+    return f"⚖️ Спор по смене «{h(s.title)}» {s.starts_at:%d.%m} решён: {outcome}.{note}"

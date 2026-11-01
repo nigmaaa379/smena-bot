@@ -7,6 +7,7 @@ from ...categories import CATEGORIES
 from ...regions import is_supported_city
 from ...services.shifts import MAX_SLOTS, ShiftDraft
 from ..context import ApiContext, ctx
+from ..escrow_views import booking_extras, funding_for
 from ..guards import current_employer, principal
 from ..parsing import Fields, path_id, query_bool, query_int, read_json
 from ..responses import ApiError, created, not_found, ok
@@ -54,9 +55,11 @@ async def detail(request: web.Request) -> web.Response:
     telegram_id = principal(request).telegram_id
     shift = await c.services.shifts.require(path_id(request))
     owner = shift.employer_id == telegram_id
-    data = shift_json(shift, c.tz, employer=await c.services.users.get(shift.employer_id), owner=owner)
+    data = shift_json(shift, c.tz, employer=await c.services.users.get(shift.employer_id), owner=owner,
+                      funding=await funding_for(c, shift) if owner else None)
     booking = await c.services.bookings.find_for_worker(telegram_id, shift.id)
-    data["my_booking"] = (booking_json(booking, shift, c.tz, c.services.settings, embed_shift=False)
+    data["my_booking"] = (booking_json(booking, shift, c.tz, c.services.settings, embed_shift=False,
+                                       **await booking_extras(c, booking, shift, "worker"))
                           if booking else None)
     return ok(data)
 
@@ -87,8 +90,10 @@ async def publish(request: web.Request) -> web.Response:
     c = ctx(request)
     employer = await current_employer(request)
     shift = await c.services.shifts.create(employer.id, _draft(Fields(await read_json(request)), c.tz))
-    c.notify(c.notifier.shift_published(shift))
-    return created(shift_json(shift, c.tz, employer=employer, owner=True))
+    if not c.services.settings.funding_required:
+        c.notify(c.notifier.shift_published(shift))
+    # При безопасной сделке рассылка уйдёт после оплаты: POST /api/v1/shifts/{id}/funding.
+    return created(shift_json(shift, c.tz, employer=employer, owner=True, funding=await funding_for(c, shift)))
 
 
 @routes.post("/api/v1/shifts/{id}/cancel")
@@ -99,7 +104,10 @@ async def cancel(request: web.Request) -> web.Response:
     worker_ids = await c.services.bookings.cancel_shift(employer.id, shift_id)
     shift = await c.services.shifts.require(shift_id)
     c.notify(c.notifier.shift_cancelled(shift, worker_ids))
-    return ok({"shift": shift_json(shift, c.tz, employer=employer, owner=True), "notified": len(worker_ids)})
+    if c.services.escrow.enabled:
+        c.notify(c.services.escrow.settle_finished())  # возврат оплаты отменённой смены
+    return ok({"shift": shift_json(shift, c.tz, employer=employer, owner=True, funding=await funding_for(c, shift)),
+               "notified": len(worker_ids)})
 
 
 @routes.get("/api/v1/me/shifts")
@@ -108,7 +116,7 @@ async def my_shifts(request: web.Request) -> web.Response:
     employer = await current_employer(request)
     include_past = query_bool(request, "include_past")
     shifts = await c.services.shifts.list_for_employer(employer.id, include_past=include_past)
-    return ok([shift_json(s, c.tz, employer=employer, owner=True) for s in shifts])
+    return ok([shift_json(s, c.tz, employer=employer, owner=True, funding=await funding_for(c, s)) for s in shifts])
 
 
 @routes.get("/api/v1/shifts/{id}/bookings")
@@ -119,5 +127,6 @@ async def roster(request: web.Request) -> web.Response:
     if shift.employer_id != employer.id:
         raise not_found("Смена не найдена.")
     entries = await c.services.bookings.roster(shift.id)
-    return ok([roster_json(e, c.tz, rated=await c.services.ratings.has_rated(employer.id, e.booking.id))
+    return ok([roster_json(e, c.tz, rated=await c.services.ratings.has_rated(employer.id, e.booking.id),
+                           **await booking_extras(c, e.booking, shift, "employer"))
                for e in entries])

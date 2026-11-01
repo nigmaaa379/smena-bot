@@ -12,6 +12,7 @@ from .handlers import notifications
 from .handlers.admin import safe_send
 from .handlers.attendance import attendance_buttons, notify_no_show
 from .handlers.ratings import rating_kb
+from .notifier import TelegramNotifier
 from .texts import fmt_money, h
 
 log = logging.getLogger(__name__)
@@ -30,7 +31,8 @@ class Scheduler:
         """Один проход всех задач. Ошибка одной задачи не мешает остальным (-1 в отчёте)."""
         report: dict[str, int] = {}
         jobs = (("reminders", self._reminders), ("no_shows", self._no_shows),
-                ("auto_confirmed", self._auto_confirm), ("closed", self._close))
+                ("auto_confirmed", self._auto_confirm), ("closed", self._close),
+                ("funded", self._funding), ("paid_out", self._payouts), ("settled", self._settle))
         for name, job in jobs:
             try:
                 report[name] = await job()
@@ -112,3 +114,32 @@ class Scheduler:
 
     async def _close(self) -> int:
         return await self.services.shifts.close_finished()
+
+    # --- безопасная сделка ------------------------------------------------------------
+    async def _funding(self) -> int:
+        """Оплаты, о которых не пришёл вебхук: смена становится видна исполнителям."""
+        shifts = await self.services.escrow.sync_pending()
+        notifier = TelegramNotifier(self.bot, self.services)
+        for shift in shifts:
+            await notifier.shift_funded(shift)
+        return len(shifts)
+
+    async def _payouts(self) -> int:
+        paid = await self.services.escrow.execute_payouts()
+        notifier = TelegramNotifier(self.bot, self.services)
+        for payout_id in paid:
+            view = await self.services.payouts.get(payout_id)
+            if view is not None:
+                await notifier.payout_paid(view)
+                await self._pause()
+        return len(paid)
+
+    async def _settle(self) -> int:
+        deposits = await self.services.escrow.settle_finished()
+        for deposit in deposits:
+            if deposit.refunded_amount:
+                shift = await self.services.shifts.require(deposit.shift_id)
+                await safe_send(self.bot, deposit.employer_id,
+                                f"↩️ По смене «{h(shift.title)}» {shift.starts_at:%d.%m} возвращён остаток оплаты: "
+                                f"{fmt_money(deposit.refunded_amount)}. Деньги поступят на карту в течение нескольких дней.")
+        return len(deposits)

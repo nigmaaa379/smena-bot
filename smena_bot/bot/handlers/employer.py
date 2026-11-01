@@ -192,6 +192,9 @@ async def shift_publish(call: CallbackQuery, callback_data: PublishCb, state: FS
         return
     await state.clear()
     log.info("shift created id=%s employer=%s", shift.id, shift.employer_id)
+    if services.settings.funding_required:
+        await _request_funding(call, services, shift)
+        return
     await call.message.edit_text(
         f"✅ Смена опубликована (№{shift.id})\n\n" + shift_card(shift)
         + f"\n\n🔑 Код для отметки на месте: <code>{shift.checkin_code}</code> — "
@@ -199,6 +202,29 @@ async def shift_publish(call: CallbackQuery, callback_data: PublishCb, state: FS
     )
     await call.message.answer("Исполнители уже видят смену в поиске 👇", reply_markup=kb.employer_menu())
     spawn(broadcast_new_shift(call.bot, services, shift))
+
+
+async def _request_funding(call: CallbackQuery, services: Services, shift) -> None:
+    """Безопасная сделка: смену видят исполнители только после оплаты."""
+    await call.message.edit_text(
+        f"📝 Смена создана (№{shift.id})\n\n" + shift_card(shift)
+        + f"\n\n🔑 Код для отметки на месте: <code>{shift.checkin_code}</code>"
+    )
+    try:
+        funding, funded = await services.escrow.start_funding(shift.employer_id, shift.id)
+    except DomainError as err:
+        await call.message.answer(f"Не удалось создать оплату: {err.message}\nПопробуйте позже из «{kb.BTN_EMPLOYER_SHIFTS}».",
+                                  reply_markup=kb.employer_menu())
+        return
+    if funded:
+        await call.message.answer(messages.shift_funded(funding.shift), reply_markup=kb.employer_menu())
+        spawn(broadcast_new_shift(call.bot, services, funding.shift))
+        return
+    url = funding.deposit.confirmation_url if funding.deposit else None
+    markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+        text=f"💳 Оплатить {funding.quote.total} ₽", url=url)]]) if url else None
+    await call.message.answer(messages.funding_request(shift, funding.quote), reply_markup=markup)
+    await call.message.answer("После оплаты смена появится в поиске автоматически 👇", reply_markup=kb.employer_menu())
 
 
 # --- Смены компании ---------------------------------------------------------------
@@ -270,10 +296,30 @@ async def employer_shift_detail(call: CallbackQuery, callback_data: kb.EmpShiftC
     roster = await services.bookings.roster(shift.id)
     status = (f"\n🔑 Код для отметки на месте: <code>{shift.checkin_code}</code>" if shift.status == "open"
               else SHIFT_STATUS.get(shift.status, ""))
+    markup = employer_shift_kb(shift, roster, services)
+    if services.settings.funding_required and shift.status == "open":
+        status += await _funding_line(call, services, shift, markup)
     await call.message.answer(
         f"{shift_card(shift)}{status}\n\n<b>Исполнители</b>\n{roster_text(roster)}",
-        reply_markup=employer_shift_kb(shift, roster, services),
+        reply_markup=markup,
     )
+
+
+async def _funding_line(call: CallbackQuery, services: Services, shift, markup: InlineKeyboardMarkup) -> str:
+    """Статус оплаты в карточке смены; для неоплаченной — кнопка оплаты."""
+    if shift.funded:
+        return "\n🛡 Оплата внесена — исполнители видят «Оплата гарантирована»."
+    try:
+        funding, funded = await services.escrow.start_funding(shift.employer_id, shift.id)
+    except DomainError as err:
+        return f"\n💳 Смена не оплачена: {h(err.message)}"
+    if funded:
+        spawn(broadcast_new_shift(call.bot, services, funding.shift))
+        return "\n🛡 Оплата получена — смена опубликована."
+    url = funding.deposit.confirmation_url if funding.deposit else None
+    if url:
+        markup.inline_keyboard.insert(0, [InlineKeyboardButton(text=f"💳 Оплатить {funding.quote.total} ₽", url=url)])
+    return "\n💳 Смена не оплачена — исполнители её пока не видят."
 
 
 async def cancel_shift(call: CallbackQuery, callback_data: kb.CancelShiftCb, services: Services) -> None:

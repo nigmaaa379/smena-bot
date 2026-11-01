@@ -52,3 +52,20 @@ class TelegramNotifier:
 
     async def payout_paid(self, view) -> None:
         await safe_send(self.bot, view.worker.id, messages.payout_paid(view))
+
+    async def shift_funded(self, shift: Shift) -> None:
+        await safe_send(self.bot, shift.employer_id, messages.shift_funded(shift))
+        await notifications.broadcast_new_shift(self.bot, self.services, shift)
+
+    async def dispute_opened(self, view) -> None:
+        opener = view.dispute.opened_by
+        for user in (view.worker, view.employer):
+            if user is not None and user.id != opener:
+                await safe_send(self.bot, user.id, messages.dispute_opened(view))
+        for admin_id in self.services.settings.admin_ids:
+            await safe_send(self.bot, admin_id, messages.dispute_opened(view, for_admin=True))
+
+    async def dispute_resolved(self, view) -> None:
+        for user in (view.worker, view.employer):
+            if user is not None:
+                await safe_send(self.bot, user.id, messages.dispute_resolved(view))
