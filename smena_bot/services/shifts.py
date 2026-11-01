@@ -137,6 +137,17 @@ class ShiftService:
         params += [limit, offset]
         return [Shift.from_row(r) for r in await self.db.fetchall(sql, params)]
 
+    async def close_finished(self) -> int:
+        """Закрывает прошедшие смены, по которым не осталось незавершённых записей."""
+        deadline = self.clock.now() - timedelta(hours=self.settings.auto_confirm_after_h)
+        return await self.db.execute_rowcount(
+            """UPDATE shifts SET status = 'closed'
+               WHERE status = 'open' AND ends_at <= ?
+                 AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.shift_id = shifts.id
+                                 AND b.status IN ('booked', 'checked_in', 'checked_out'))""",
+            (deadline.isoformat(),),
+        )
+
     async def list_for_employer(self, employer_id: int, *, include_past: bool = False) -> list[Shift]:
         sql = _SELECT + " WHERE s.employer_id = ?"
         params: list = [employer_id]

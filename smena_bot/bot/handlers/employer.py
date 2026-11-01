@@ -207,7 +207,9 @@ ROSTER_STATUS = {
     "checked_in": "🟢 на месте",
     "checked_out": "⏳ завершил, ждёт подтверждения",
     "completed": "✅ подтверждено",
+    "no_show": "🚫 не вышел",
 }
+SHIFT_STATUS = {"cancelled": "\n❌ Смена отменена", "closed": "\n🏁 Смена закрыта"}
 
 
 async def employer_shifts(message: Message, services: Services) -> None:
@@ -265,7 +267,8 @@ async def employer_shift_detail(call: CallbackQuery, callback_data: kb.EmpShiftC
         return
     await call.answer()
     roster = await services.bookings.roster(shift.id)
-    status = f"\n🔑 Код для отметки на месте: <code>{shift.checkin_code}</code>" if shift.status == "open" else "\n❌ Смена отменена"
+    status = (f"\n🔑 Код для отметки на месте: <code>{shift.checkin_code}</code>" if shift.status == "open"
+              else SHIFT_STATUS.get(shift.status, ""))
     await call.message.answer(
         f"{shift_card(shift)}{status}\n\n<b>Исполнители</b>\n{roster_text(roster)}",
         reply_markup=employer_shift_kb(shift, roster, services),

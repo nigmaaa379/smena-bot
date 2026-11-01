@@ -19,6 +19,8 @@ class Settings:
     reminder_before_min: int = 120   # напоминание исполнителю за N минут до начала
     no_show_after_min: int = 60      # авто-невыход через N минут после начала без отметки
     rating_window_days: int = 7      # оценить смену можно в течение N дней после окончания
+    auto_confirm_after_h: int = 24   # работодатель молчит N часов после конца смены → автоподтверждение
+    scheduler_interval_s: int = 60   # период фоновых задач (напоминания, невыходы, автоподтверждение)
 
     @classmethod
     def from_env(cls) -> "Settings":

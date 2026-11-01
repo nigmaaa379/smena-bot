@@ -1,0 +1,114 @@
+"""Фоновые задачи: напоминания, авто-невыходы, автоподтверждение и закрытие смен."""
+from __future__ import annotations
+
+import asyncio
+import logging
+
+from aiogram import Bot
+from aiogram.types import InlineKeyboardMarkup
+
+from ..services.container import Services
+from .handlers import notifications
+from .handlers.admin import safe_send
+from .handlers.attendance import attendance_buttons, notify_no_show
+from .handlers.ratings import rating_kb
+from .texts import fmt_money, h
+
+log = logging.getLogger(__name__)
+
+
+class Scheduler:
+    def __init__(self, bot: Bot, services: Services, interval_s: float | None = None) -> None:
+        self.bot = bot
+        self.services = services
+        self.interval_s = interval_s if interval_s is not None else services.settings.scheduler_interval_s
+        self._stop = asyncio.Event()
+        self._task: asyncio.Task | None = None
+
+    # --- цикл -------------------------------------------------------------------------
+    async def tick(self) -> dict[str, int]:
+        """Один проход всех задач. Ошибка одной задачи не мешает остальным (-1 в отчёте)."""
+        report: dict[str, int] = {}
+        jobs = (("reminders", self._reminders), ("no_shows", self._no_shows),
+                ("auto_confirmed", self._auto_confirm), ("closed", self._close))
+        for name, job in jobs:
+            try:
+                report[name] = await job()
+            except Exception:
+                log.exception("scheduler job %s failed", name)
+                report[name] = -1
+        if any(report.values()):
+            log.info("scheduler tick: %s", report)
+        return report
+
+    async def run(self) -> None:
+        log.info("scheduler started, interval=%ss", self.interval_s)
+        while not self._stop.is_set():
+            await self.tick()
+            try:
+                await asyncio.wait_for(self._stop.wait(), timeout=self.interval_s)
+            except asyncio.TimeoutError:
+                pass
+        log.info("scheduler stopped")
+
+    def start(self) -> asyncio.Task:
+        self._stop.clear()
+        self._task = asyncio.create_task(self.run())
+        return self._task
+
+    async def stop(self) -> None:
+        self._stop.set()
+        if self._task is not None:
+            await self._task
+            self._task = None
+
+    # --- задачи -----------------------------------------------------------------------
+    async def _pause(self) -> None:
+        await asyncio.sleep(notifications.BROADCAST_DELAY_S)  # бережём лимиты Telegram
+
+    async def _reminders(self) -> int:
+        views = await self.services.bookings.claim_due_reminders()
+        for view in views:
+            s = view.shift
+            await safe_send(
+                self.bot, view.booking.worker_id,
+                f"⏰ Напоминание: смена «{h(s.title)}» {s.starts_at:%d.%m в %H:%M}\n"
+                f"📍 {s.city}, {h(s.address)}\n"
+                f"Отметка откроется за {self.services.settings.checkin_before_min} мин до начала — "
+                "на месте нажмите «📍 Я на месте».",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=attendance_buttons(view.booking.id, "booked")),
+            )
+            await self._pause()
+        return len(views)
+
+    async def _no_shows(self) -> int:
+        results = await self.services.attendance.auto_no_shows()
+        for result in results:
+            await notify_no_show(self.bot, self.services, result)
+            await safe_send(self.bot, result.shift.employer_id,
+                            f"🚫 {h(result.worker.full_name)} не отметился на смене «{h(result.shift.title)}» "
+                            f"{result.shift.starts_at:%d.%m %H:%M} — засчитан невыход.")
+            await self._pause()
+        return len(results)
+
+    async def _auto_confirm(self) -> int:
+        results = await self.services.attendance.auto_confirm()
+        hours = self.services.settings.auto_confirm_after_h
+        for result in results:
+            await safe_send(
+                self.bot, result.worker.id,
+                f"✅ Смена «{h(result.shift.title)}» подтверждена автоматически.\n"
+                f"💰 К выплате: {fmt_money(result.shift.pay)}. Оцените работодателя:",
+                reply_markup=rating_kb(result.booking.id),
+            )
+            await safe_send(
+                self.bot, result.shift.employer_id,
+                f"✅ Смена {h(result.worker.full_name)} «{h(result.shift.title)}» подтверждена автоматически: "
+                f"не было подтверждения {hours} ч после окончания. Оцените исполнителя:",
+                reply_markup=rating_kb(result.booking.id),
+            )
+            await self._pause()
+        return len(results)
+
+    async def _close(self) -> int:
+        return await self.services.shifts.close_finished()

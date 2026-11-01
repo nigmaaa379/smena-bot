@@ -160,6 +160,27 @@ class BookingService:
             result.append(BookingView(booking, await self.shifts.require(booking.shift_id)))
         return result
 
+    async def claim_due_reminders(self) -> list[BookingView]:
+        """Записи, которым пора напомнить о смене. Флаг reminded ставится атомарно,
+        поэтому напоминание уходит ровно один раз даже при параллельных запусках."""
+        now = self.clock.now()
+        soon = now + timedelta(minutes=self.settings.reminder_before_min)
+        rows = await self.db.fetchall(
+            """SELECT b.id FROM bookings b JOIN shifts s ON s.id = b.shift_id
+               WHERE b.status = 'booked' AND b.reminded = 0 AND s.status = 'open'
+                 AND s.starts_at > ? AND s.starts_at <= ?""",
+            (now.isoformat(), soon.isoformat()),
+        )
+        views = []
+        for row in rows:
+            claimed = await self.db.execute_rowcount(
+                "UPDATE bookings SET reminded = 1 WHERE id = ? AND reminded = 0", (row["id"],)
+            )
+            if claimed == 1:
+                booking = await self.require(row["id"])
+                views.append(BookingView(booking, await self.shifts.require(booking.shift_id)))
+        return views
+
     async def roster(self, shift_id: int) -> list[Roster]:
         rows = await self.db.fetchall(
             f"SELECT * FROM bookings WHERE shift_id = ? AND status IN {_IN_COUNTED} ORDER BY id", (shift_id,)

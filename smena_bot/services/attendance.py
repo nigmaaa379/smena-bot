@@ -108,13 +108,35 @@ class AttendanceService:
         booking, shift = await self._employer_booking(employer_id, booking_id)
         if booking.status not in ("checked_in", "checked_out"):
             raise DomainError("Подтвердить можно только смену, на которую исполнитель отметился.")
+        await self._complete(booking, shift)
+        return await self._result(booking.id)
+
+    async def _complete(self, booking: Booking, shift: Shift) -> None:
         await self._transition(booking.id, ("checked_in", "checked_out"), "completed")
-        now = self.clock.now().isoformat()
         await self.db.execute(
             "INSERT OR IGNORE INTO payouts (booking_id, worker_id, amount, created_at) VALUES (?, ?, ?, ?)",
-            (booking.id, booking.worker_id, shift.pay, now),
+            (booking.id, booking.worker_id, shift.pay, self.clock.now().isoformat()),
         )
-        return await self._result(booking.id)
+
+    async def auto_confirm(self) -> list[AttendanceResult]:
+        """Фоновая задача: работодатель не подтвердил смену за N часов после окончания —
+        подтверждаем сами, чтобы исполнитель, отметившийся на месте, получил оплату."""
+        deadline = self.clock.now() - timedelta(hours=self.settings.auto_confirm_after_h)
+        rows = await self.db.fetchall(
+            """SELECT b.id FROM bookings b JOIN shifts s ON s.id = b.shift_id
+               WHERE b.status IN ('checked_in', 'checked_out') AND s.ends_at <= ?""",
+            (deadline.isoformat(),),
+        )
+        results = []
+        for row in rows:
+            booking = await self.bookings.require(row["id"])
+            shift = await self.shifts.require(booking.shift_id)
+            try:
+                await self._complete(booking, shift)
+            except DomainError:  # работодатель успел подтвердить параллельно
+                continue
+            results.append(await self._result(booking.id))
+        return results
 
     async def mark_no_show(self, employer_id: int, booking_id: int) -> AttendanceResult:
         booking, shift = await self._employer_booking(employer_id, booking_id)
