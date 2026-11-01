@@ -9,4 +9,5 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements-dev.txt
+      - run: python -m pyflakes smena_bot tests
       - run: pytest -q

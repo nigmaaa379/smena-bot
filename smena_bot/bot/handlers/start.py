@@ -16,7 +16,7 @@ from ...services.errors import DomainError
 from ...services.validation import clean_inn, clean_name, normalize_phone, parse_birth_date
 from .. import keyboards as kb
 from ..states import EmployerReg, WorkerReg
-from ..texts import CONSENT, HELP, WELCOME, profile_text
+from ..texts import CONSENT, HELP, WELCOME
 from .admin import notify_admins_new_employer
 
 log = logging.getLogger(__name__)
@@ -60,27 +60,6 @@ async def cmd_cancel(message: Message, state: FSMContext, services: Services) ->
         await message.answer("Действие отменено. Нажмите /start, чтобы начать заново.", reply_markup=kb.REMOVE)
     else:
         await message.answer("Действие отменено.", reply_markup=menu_for(user))
-
-
-async def cmd_delete_me(message: Message, state: FSMContext, services: Services) -> None:
-    await state.clear()
-    try:
-        await services.users.delete_account(message.from_user.id)
-    except DomainError as err:
-        await message.answer(err.message)
-        return
-    await message.answer(
-        "Согласие отозвано, персональные данные удалены. Чтобы снова пользоваться сервисом — /start",
-        reply_markup=kb.REMOVE,
-    )
-
-
-async def show_profile(message: Message, services: Services) -> None:
-    user = await services.users.get(message.from_user.id)
-    if user is None:
-        await message.answer("Сначала зарегистрируйтесь: /start")
-        return
-    await message.answer(profile_text(user), reply_markup=menu_for(user))
 
 
 # --- Выбор роли и согласие ---------------------------------------------------
@@ -263,8 +242,6 @@ def create_router() -> Router:
     router.message.register(cmd_help, F.text == kb.BTN_HELP)
     router.message.register(cmd_cancel, Command("cancel"))
     router.message.register(cmd_cancel, F.text == kb.BTN_CANCEL)
-    router.message.register(cmd_delete_me, Command("delete_me"))
-    router.message.register(show_profile, F.text == kb.BTN_PROFILE)
     router.callback_query.register(choose_role, kb.RoleCb.filter())
     router.callback_query.register(consent, kb.ConsentCb.filter(), StateFilter(WorkerReg.consent, EmployerReg.consent))
     router.message.register(worker_name, WorkerReg.full_name, F.text)

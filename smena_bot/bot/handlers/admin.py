@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from html import escape as h
 
-from aiogram import Bot, F, Router
+from aiogram import Bot, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandObject
 from aiogram.filters.callback_data import CallbackData
@@ -105,9 +105,54 @@ async def block_user(message: Message, command: CommandObject, services: Service
     await message.answer(f"{'🚫 Заблокирован' if blocked else '✅ Разблокирован'}: {h(user.display_name)} ({user.id})")
 
 
+ADMIN_HELP = (
+    "<b>Команды администратора</b>\n"
+    "/pending — компании на проверке\n"
+    "/payouts — начисления к выплате, отметка «выплачено»\n"
+    "/payouts_csv — реестр выплат в CSV\n"
+    "/stats — статистика сервиса\n"
+    "/block &lt;id&gt;, /unblock &lt;id&gt; — блокировка пользователя"
+)
+
+
+async def admin_help(message: Message, services: Services) -> None:
+    if not is_admin(services, message.from_user.id):
+        return
+    await message.answer(ADMIN_HELP)
+
+
+def stats_text(s) -> str:
+    from ..texts import fmt_money
+
+    b = s.bookings_30d
+    fill = f"{s.fill_rate}%" if s.fill_rate is not None else "—"
+    regions = ", ".join(f"{h(r)}: {n}" for r, n in s.workers_by_region.items()) or "—"
+    return (
+        "📊 <b>Статистика</b>\n\n"
+        f"🙋 Исполнителей: {s.workers} ({regions})\n"
+        f"🏢 Компаний: {s.employers}, на проверке: {s.employers_pending}\n"
+        f"🚫 Заблокировано: {s.blocked}\n"
+        f"📋 Открытых смен: {s.open_shifts}\n\n"
+        "<b>Записи за 30 дней</b>\n"
+        f"Всего: {sum(b.values())}, выполнено: {b.get('completed', 0)}, невыходов: {b.get('no_show', 0)}, "
+        f"поздних отмен: {b.get('late_cancel', 0)}\n"
+        f"Выходимость: {fill}\n\n"
+        f"💸 К выплате: {fmt_money(s.payouts_pending)}\n"
+        f"✅ Выплачено за 30 дней: {fmt_money(s.payouts_paid_30d)}"
+    )
+
+
+async def admin_stats(message: Message, services: Services) -> None:
+    if not is_admin(services, message.from_user.id):
+        return
+    await message.answer(stats_text(await services.stats.overview()))
+
+
 def create_router() -> Router:
     router = Router(name="admin")
     router.callback_query.register(admin_decision, AdminCb.filter())
     router.message.register(pending_employers, Command("pending"))
     router.message.register(block_user, Command("block", "unblock"))
+    router.message.register(admin_help, Command("admin"))
+    router.message.register(admin_stats, Command("stats"))
     return router
