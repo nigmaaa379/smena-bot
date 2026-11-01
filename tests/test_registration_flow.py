@@ -135,6 +135,8 @@ async def test_delete_account_and_register_again(harness):
     h = harness
     await register_worker_via_bot(h)
     await h.send(WORKER, "/delete_me")
+    assert "Удалить аккаунт?" in h.last_text(WORKER)
+    await h.click(WORKER, "Да, удалить")
     assert "удалены" in h.last_text(WORKER)
     assert await h.services.users.get(WORKER) is None
     await register_worker_via_bot(h, city="Донецк")

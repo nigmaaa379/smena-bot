@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 
 
 @dataclass(frozen=True)
@@ -32,9 +32,19 @@ class Settings:
             admins = frozenset(int(x) for x in raw_admins.split(",") if x)
         except ValueError as exc:
             raise RuntimeError("ADMIN_IDS должен содержать числовые Telegram ID через запятую") from exc
+        # Бизнес-правила можно переопределить переменными окружения: FREE_CANCEL_HOURS=6 и т.п.
+        rules: dict[str, int] = {}
+        for f in fields(cls):
+            raw = os.getenv(f.name.upper())
+            if f.type != "int" or raw is None or not raw.strip():
+                continue
+            if not raw.strip().isdigit():
+                raise RuntimeError(f"{f.name.upper()} должен быть неотрицательным целым числом")
+            rules[f.name] = int(raw)
         return cls(
             bot_token=token,
             db_path=os.getenv("DB_PATH", "smena.db"),
             admin_ids=admins,
             timezone=os.getenv("TZ", "Europe/Moscow"),
+            **rules,
         )

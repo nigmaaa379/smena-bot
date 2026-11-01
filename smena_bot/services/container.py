@@ -9,6 +9,7 @@ from .attendance import AttendanceService
 from .bookings import BookingService
 from .payouts import PayoutService
 from .ratings import RatingService
+from .stats import StatsService
 from .shifts import ShiftService
 from .users import UserService
 
@@ -26,6 +27,7 @@ class Services:
     attendance: AttendanceService
     payouts: PayoutService
     ratings: RatingService
+    stats: StatsService
 
     @classmethod
     def build(cls, db: Database, clock: Clock, settings: Settings) -> "Services":
@@ -36,4 +38,5 @@ class Services:
         payouts = PayoutService(db, clock, settings, shifts)
         ratings = RatingService(db, clock, settings, shifts, bookings)
         return cls(db=db, clock=clock, settings=settings, users=users, shifts=shifts,
-                   bookings=bookings, attendance=attendance, payouts=payouts, ratings=ratings)
+                   bookings=bookings, attendance=attendance, payouts=payouts, ratings=ratings,
+                   stats=StatsService(db, clock))

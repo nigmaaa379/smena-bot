@@ -44,7 +44,7 @@ class Harness:
         self.services = services
         self.session = MockedSession()
         self.bot = build_bot("42:TEST", session=self.session)
-        self.dp = build_dispatcher(services)
+        self.dp = build_dispatcher(services, throttle_limit=10_000)
         self._update_ids = itertools.count(1)
         self._msg_ids = itertools.count(1)
 
