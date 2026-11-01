@@ -62,6 +62,8 @@ async def auto_approve(services: Services, telegram_id: int) -> None:
 async def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--host", default="127.0.0.1",
+                        help="0.0.0.0 — чтобы iPhone в той же Wi-Fi-сети достучался до Mac (только для разработки)")
     parser.add_argument("--db", default=":memory:")
     parser.add_argument("--auto-approve-as", type=int, default=None)
     parser.add_argument("--no-seed", action="store_true")
@@ -74,8 +76,8 @@ async def main() -> None:
     services = Services.build(db, Clock(settings.timezone), settings)
     if not args.no_seed:
         await seed(services)
-    runner = await start_api(create_app(services, bot_username="smena_dev_bot"), "127.0.0.1", args.port)
-    print(f"READY http://127.0.0.1:{args.port}", flush=True)
+    runner = await start_api(create_app(services, bot_username="smena_dev_bot"), args.host, args.port)
+    print(f"READY http://{args.host}:{args.port}", flush=True)
     try:
         if args.auto_approve_as is not None:
             await auto_approve(services, args.auto_approve_as)
