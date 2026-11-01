@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 from aiohttp import web
 
+from ..services.errors import DomainError
 from .responses import ApiError
 
 
@@ -101,6 +102,18 @@ class Fields:
         if value.tzinfo is not None:
             value = value.astimezone(tz).replace(tzinfo=None)
         return value.replace(second=0, microsecond=0)
+
+    def validate(self, name: str, value: str, validator) -> None:
+        """Проверка правилом бота (ИНН, телефон, ФИО…): ошибка привязывается к полю формы."""
+        if not value or any(e["field"] == name for e in self.errors):
+            return
+        try:
+            validator(value)
+        except DomainError as err:
+            self._fail(name, err.message)
+
+    def fail(self, name: str, message: str) -> None:
+        self._fail(name, message)
 
     def check(self) -> None:
         if self.errors:

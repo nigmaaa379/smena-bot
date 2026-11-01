@@ -11,6 +11,14 @@ from ..responses import ok
 
 routes = web.RouteTableDef()
 
+CONSENT_TEXT = (
+    "Для работы сервиса мы обрабатываем ваши ФИО, дату рождения, телефон, ИНН, город "
+    "и геопозицию во время отметки на смене (152-ФЗ «О персональных данных»). "
+    "Данные используются только для подбора смен, расчётов и связи с вами и не передаются "
+    "третьим лицам, кроме работодателя смены, на которую вы записались. "
+    "Отозвать согласие можно в профиле: «Удалить аккаунт»."
+)
+
 
 def plain_title(title: str) -> str:
     """Названия категорий в боте начинаются с эмодзи; в приложении — свои иконки."""
@@ -45,6 +53,7 @@ def meta_payload(settings, tz_name: str, bot_username: str) -> dict:
             "max_slots": shifts.MAX_SLOTS,
             "max_distance_from_city_km": MAX_DISTANCE_FROM_CITY_KM,
         },
+        "consent_text": CONSENT_TEXT,
         "timezone": tz_name,
         "bot_username": bot_username,
     }
