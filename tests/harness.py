@@ -9,7 +9,7 @@ from aiogram import Bot
 from aiogram.client.session.base import BaseSession
 from aiogram.methods import TelegramMethod
 from aiogram.types import (
-    CallbackQuery, Chat, Contact, InlineKeyboardMarkup, Location, Message, Update, User,
+    CallbackQuery, Chat, Contact, InlineKeyboardMarkup, Location, Message, MessageOriginUser, Update, User,
 )
 
 from smena_bot.bot.app import build_bot, build_dispatcher
@@ -68,8 +68,12 @@ class Harness:
         contact = Contact(phone_number=phone, first_name="X", user_id=owner_id if owner_id is not None else user_id)
         await self._feed(message=self._message(user_id, contact=contact))
 
-    async def send_location(self, user_id: int, lat: float, lon: float) -> None:
-        await self._feed(message=self._message(user_id, location=Location(latitude=lat, longitude=lon)))
+    async def send_location(self, user_id: int, lat: float, lon: float, forwarded_from: int | None = None) -> None:
+        extra = {}
+        if forwarded_from is not None:
+            extra["forward_origin"] = MessageOriginUser(
+                type="user", date=datetime.now(), sender_user=self._user(forwarded_from))
+        await self._feed(message=self._message(user_id, location=Location(latitude=lat, longitude=lon), **extra))
 
     async def press(self, user_id: int, data: str) -> None:
         call = CallbackQuery(

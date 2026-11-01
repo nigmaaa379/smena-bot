@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -101,13 +102,13 @@ class ShiftService:
         self.validate(draft)
         shift_id = await self.db.execute(
             """INSERT INTO shifts (employer_id, title, category, region, city, address, lat, lon,
-                                   starts_at, ends_at, pay, slots, description, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                   starts_at, ends_at, pay, slots, description, checkin_code, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 employer_id, draft.title, draft.category, region_of(draft.city), draft.city,
                 draft.address, draft.lat, draft.lon, draft.starts_at.isoformat(),
                 draft.ends_at.isoformat(), draft.pay, draft.slots, draft.description,
-                self.clock.now().isoformat(),
+                f"{secrets.randbelow(10_000):04d}", self.clock.now().isoformat(),
             ),
         )
         return await self.require(shift_id)
