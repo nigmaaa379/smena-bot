@@ -6,12 +6,13 @@ import logging
 from aiohttp import web
 
 from ..services.errors import DomainError
-from .context import ctx
-from .responses import ApiError, error_response
+from .context import PRINCIPAL, ctx
+from .responses import ApiError, error_response, unauthorized
 
 log = logging.getLogger(__name__)
 
-DOMAIN_STATUS = {"not_found": 404, "forbidden": 403, "conflict": 409, "rule_violation": 422}
+DOMAIN_STATUS = {"not_found": 404, "forbidden": 403, "conflict": 409, "rule_violation": 422,
+                 "login_denied": 403, "login_expired": 410}
 HTTP_CODES = {400: "bad_request", 404: "not_found", 405: "method_not_allowed", 413: "payload_too_large",
               415: "unsupported_media_type"}
 SECURITY_HEADERS = {
@@ -47,6 +48,24 @@ def _allow(exc: web.HTTPException) -> dict[str, str] | None:
     return {"Allow": allow} if allow else None
 
 
+@web.middleware
+async def auth_middleware(request: web.Request, handler):
+    """Bearer-токен сессии. Без заголовка — анонимный запрос; с неверным токеном — 401."""
+    header = request.headers.get("Authorization")
+    if header is not None:
+        scheme, _, token = header.partition(" ")
+        if scheme.lower() != "bearer" or not token.strip():
+            raise unauthorized()
+        found = await ctx(request).services.auth.resolve(token.strip())
+        if found is None:
+            # Перебор токенов упирается в лимит по IP, как и анонимные запросы.
+            if not ctx(request).limiter.hit(f"ip:{client_ip(request)}").allowed:
+                raise ApiError(429, "rate_limited", "Слишком много запросов. Подождите немного.")
+            raise unauthorized("Сессия истекла. Войдите заново.")
+        request[PRINCIPAL] = found
+    return await handler(request)
+
+
 def client_ip(request: web.Request) -> str:
     if ctx(request).services.settings.api_trust_proxy:
         forwarded = request.headers.get("X-Forwarded-For", "")
@@ -57,7 +76,7 @@ def client_ip(request: web.Request) -> str:
 
 
 def rate_limit_key(request: web.Request) -> str:
-    principal = request.get("principal")
+    principal = request.get(PRINCIPAL)
     return f"session:{principal.session_id}" if principal else f"ip:{client_ip(request)}"
 
 

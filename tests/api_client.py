@@ -54,6 +54,16 @@ class ApiClient:
             await self.context.drain()
             return resp.status, body, dict(resp.headers)
 
+    async def login(self, telegram_id: int) -> str:
+        """Полный вход как в приложении: создать вход → подтвердить в боте → обменять на токен."""
+        _, body, _ = await self.post("/api/v1/auth/logins")
+        login = body["data"]
+        services = self.context.services
+        assert await services.auth.approve(login["id"], telegram_id)
+        status, body, _ = await self.post(f"/api/v1/auth/logins/{login['id']}/session", {"secret": login["secret"]})
+        assert status == 201, body
+        return body["data"]["access_token"]
+
     async def get(self, path: str, **kw):
         return await self.request("GET", path, **kw)
 

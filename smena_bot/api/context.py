@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 from aiohttp import web
 
+from ..services.auth import Principal
 from ..services.container import Services
 from .notifier import Notifier, NullNotifier
 from .ratelimit import RateLimiter
@@ -50,6 +51,7 @@ class ApiContext:
 
 
 CTX = web.AppKey("ctx", ApiContext)
+PRINCIPAL = web.RequestKey("principal", Principal)
 
 
 def ctx(request: web.Request) -> ApiContext:

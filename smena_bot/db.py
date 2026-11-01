@@ -104,6 +104,28 @@ MIGRATIONS: list[str] = [
         WHERE id = NEW.to_id;
     END;
     """,
+    # 4: вход в iOS-приложение через Telegram и сессии приложения (храним только хэши секретов)
+    """
+    CREATE TABLE IF NOT EXISTS app_logins (
+        id              TEXT PRIMARY KEY,              -- публичный id, уходит в deep-link бота
+        secret_hash     TEXT NOT NULL,                 -- sha256 секрета опроса (секрет знает только приложение)
+        telegram_id     INTEGER,                       -- кто подтвердил вход в боте
+        status          TEXT NOT NULL DEFAULT 'pending'
+                        CHECK (status IN ('pending', 'approved', 'denied', 'consumed')),
+        created_at      TEXT NOT NULL,
+        expires_at      TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS app_sessions (
+        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+        token_hash      TEXT NOT NULL UNIQUE,          -- sha256 токена; сам токен не храним
+        telegram_id     INTEGER NOT NULL,
+        created_at      TEXT NOT NULL,
+        expires_at      TEXT NOT NULL,
+        last_used_at    TEXT NOT NULL,
+        revoked         INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_app_sessions_user ON app_sessions(telegram_id);
+    """,
 ]
 
 

@@ -5,9 +5,9 @@ from aiohttp import web
 
 from ..services.container import Services
 from .context import CTX, ApiContext
-from .middlewares import errors_middleware, on_prepare, rate_limit_middleware
+from .middlewares import auth_middleware, errors_middleware, on_prepare, rate_limit_middleware
 from .notifier import Notifier, NullNotifier
-from .routes import meta
+from .routes import auth, meta
 
 MAX_BODY_BYTES = 64 * 1024  # формы приложения маленькие; большие тела — отказ 413
 
@@ -15,10 +15,10 @@ MAX_BODY_BYTES = 64 * 1024  # формы приложения маленькие
 def create_app(services: Services, *, notifier: Notifier | None = None, bot_username: str = "",
                context: ApiContext | None = None) -> web.Application:
     app = web.Application(client_max_size=MAX_BODY_BYTES,
-                          middlewares=[errors_middleware, rate_limit_middleware])
+                          middlewares=[errors_middleware, auth_middleware, rate_limit_middleware])
     app[CTX] = context or ApiContext(services, notifier=notifier or NullNotifier(), bot_username=bot_username)
     app.on_response_prepare.append(on_prepare)
-    for module in (meta,):
+    for module in (meta, auth):
         app.add_routes(module.routes)
     return app
 
