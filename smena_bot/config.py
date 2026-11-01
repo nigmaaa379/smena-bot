@@ -21,6 +21,14 @@ class Settings:
     rating_window_days: int = 7      # оценить смену можно в течение N дней после окончания
     auto_confirm_after_h: int = 24   # работодатель молчит N часов после конца смены → автоподтверждение
     scheduler_interval_s: int = 60   # период фоновых задач (напоминания, невыходы, автоподтверждение)
+    # REST API для iOS-приложения. 0 — API выключен. Наружу — только через reverse-proxy с TLS.
+    api_port: int = 0
+    api_host: str = "127.0.0.1"
+    api_trust_proxy: int = 0         # 1 — брать IP клиента из X-Forwarded-For (только за своим прокси)
+    api_rate_limit: int = 120        # запросов в минуту на сессию или IP
+    api_login_rate_limit: int = 10   # новых входов в минуту на IP
+    login_ttl_s: int = 300           # срок жизни ссылки входа через Telegram
+    session_ttl_days: int = 30       # срок жизни сессии приложения
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -46,5 +54,6 @@ class Settings:
             db_path=os.getenv("DB_PATH", "smena.db"),
             admin_ids=admins,
             timezone=os.getenv("TZ", "Europe/Moscow"),
+            api_host=os.getenv("API_HOST", "127.0.0.1"),
             **rules,
         )

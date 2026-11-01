@@ -11,7 +11,7 @@ from ..db import Database
 from ..geo import distance_m
 from ..models import Booking, Shift, User
 from .bookings import BookingService
-from .errors import DomainError
+from .errors import ConflictError, DomainError, NotFoundError
 from .shifts import ShiftService
 from .users import UserService
 
@@ -43,7 +43,7 @@ class AttendanceService:
             f"UPDATE bookings SET status = ?{stamp} WHERE id = ? AND status IN ({placeholders})", params
         )
         if changed != 1:
-            raise DomainError("Статус записи уже изменился. Обновите список.")
+            raise ConflictError("Статус записи уже изменился. Обновите список.")
 
     async def _worker_booking(self, worker_id: int, booking_id: int) -> tuple[Booking, Shift]:
         booking = await self.bookings.require_own(worker_id, booking_id)
@@ -61,11 +61,11 @@ class AttendanceService:
     async def _check_in(self, worker_id: int, booking_id: int) -> tuple[Booking, Shift]:
         booking, shift = await self._worker_booking(worker_id, booking_id)
         if booking.status == "checked_in":
-            raise DomainError("Вы уже отметились на этой смене.")
+            raise ConflictError("Вы уже отметились на этой смене.")
         if booking.status != "booked":
-            raise DomainError("По этой записи отметка недоступна.")
+            raise ConflictError("По этой записи отметка недоступна.")
         if shift.status != "open":
-            raise DomainError("Смена отменена работодателем.")
+            raise ConflictError("Смена отменена работодателем.")
         self._check_window(shift)
         return booking, shift
 
@@ -91,7 +91,7 @@ class AttendanceService:
     async def check_out(self, worker_id: int, booking_id: int) -> AttendanceResult:
         booking, _ = await self._worker_booking(worker_id, booking_id)
         if booking.status != "checked_in":
-            raise DomainError("Сначала отметьте приход на смену.")
+            raise ConflictError("Сначала отметьте приход на смену.")
         await self._transition(booking.id, ("checked_in",), "checked_out", "checkout_at")
         return await self._result(booking.id)
 
@@ -100,14 +100,14 @@ class AttendanceService:
         booking = await self.bookings.require(booking_id)
         shift = await self.shifts.require(booking.shift_id)
         if shift.employer_id != employer_id:
-            raise DomainError("Запись не найдена.")
+            raise NotFoundError("Запись не найдена.")
         return booking, shift
 
     async def confirm(self, employer_id: int, booking_id: int) -> AttendanceResult:
         """Работодатель подтверждает выполненную смену → создаётся выплата."""
         booking, shift = await self._employer_booking(employer_id, booking_id)
         if booking.status not in ("checked_in", "checked_out"):
-            raise DomainError("Подтвердить можно только смену, на которую исполнитель отметился.")
+            raise ConflictError("Подтвердить можно только смену, на которую исполнитель отметился.")
         await self._complete(booking, shift)
         return await self._result(booking.id)
 
@@ -141,7 +141,7 @@ class AttendanceService:
     async def mark_no_show(self, employer_id: int, booking_id: int) -> AttendanceResult:
         booking, shift = await self._employer_booking(employer_id, booking_id)
         if booking.status != "booked":
-            raise DomainError("Исполнитель уже отметился или запись неактивна.")
+            raise ConflictError("Исполнитель уже отметился или запись неактивна.")
         if self.clock.now() <= shift.starts_at + timedelta(minutes=self.settings.checkin_after_min):
             raise DomainError("Отметить невыход можно после закрытия окна отметки прихода.")
         await self._transition(booking.id, ("booked",), "no_show")

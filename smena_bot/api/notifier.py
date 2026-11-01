@@ -1,0 +1,36 @@
+"""Уведомления участникам о действиях, сделанных через приложение.
+
+API не знает о Telegram: в боте подключается TelegramNotifier, в тестах — запись вызовов."""
+from __future__ import annotations
+
+from typing import Protocol
+
+from ..models import Shift, User
+from ..services.attendance import AttendanceResult
+from ..services.bookings import CancelResult
+from ..services.payouts import PayoutView
+
+
+class Notifier(Protocol):
+    async def employer_registered(self, employer: User) -> None: ...
+    async def employer_reviewed(self, employer: User, approved: bool) -> None: ...
+    async def shift_published(self, shift: Shift) -> None: ...
+    async def shift_cancelled(self, shift: Shift, worker_ids: list[int]) -> None: ...
+    async def shift_booked(self, shift: Shift, worker: User) -> None: ...
+    async def booking_cancelled(self, result: CancelResult) -> None: ...
+    async def checked_in(self, result: AttendanceResult) -> None: ...
+    async def checked_out(self, result: AttendanceResult) -> None: ...
+    async def booking_confirmed(self, result: AttendanceResult) -> None: ...
+    async def no_show(self, result: AttendanceResult) -> None: ...
+    async def payout_paid(self, view: PayoutView) -> None: ...
+
+
+class NullNotifier:
+    """Ничего не отправляет: API без бота (локальная разработка)."""
+
+    async def _skip(self, *args, **kwargs) -> None:
+        return None
+
+    employer_registered = employer_reviewed = shift_published = shift_cancelled = _skip
+    shift_booked = booking_cancelled = checked_in = checked_out = _skip
+    booking_confirmed = no_show = payout_paid = _skip

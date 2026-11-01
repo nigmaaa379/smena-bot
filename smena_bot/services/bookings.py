@@ -7,7 +7,7 @@ from ..clock import Clock
 from ..config import Settings
 from ..db import Database
 from ..models import Booking, Shift, User
-from .errors import DomainError
+from .errors import ConflictError, DomainError, NotFoundError, PermissionDeniedError
 from .shifts import ShiftService
 from .users import UserService
 
@@ -54,28 +54,28 @@ class BookingService:
     async def require(self, booking_id: int) -> Booking:
         booking = await self.get(booking_id)
         if booking is None:
-            raise DomainError("Запись не найдена.")
+            raise NotFoundError("Запись не найдена.")
         return booking
 
     async def require_own(self, worker_id: int, booking_id: int) -> Booking:
         booking = await self.require(booking_id)
         if booking.worker_id != worker_id:
-            raise DomainError("Запись не найдена.")
+            raise NotFoundError("Запись не найдена.")
         return booking
 
     # --- запись ---------------------------------------------------------------
     async def book(self, worker_id: int, shift_id: int) -> Booking:
         worker = await self.users.require(worker_id)
         if not worker.is_worker:
-            raise DomainError("Записываться на смены могут только исполнители.")
+            raise PermissionDeniedError("Записываться на смены могут только исполнители.")
         if worker.blocked:
-            raise DomainError("🚫 Аккаунт заблокирован за отмены или невыходы. Напишите в поддержку.")
+            raise PermissionDeniedError("🚫 Аккаунт заблокирован за отмены или невыходы. Напишите в поддержку.")
         shift = await self.shifts.require(shift_id)
         now = self.clock.now()
         if shift.status != "open":
-            raise DomainError("Смена отменена работодателем.")
+            raise ConflictError("Смена отменена работодателем.")
         if shift.starts_at - now < MIN_BOOK_BEFORE:
-            raise DomainError("Запись на эту смену уже закрыта.")
+            raise ConflictError("Запись на эту смену уже закрыта.")
         if shift.employer_id == worker_id:
             raise DomainError("Нельзя записаться на собственную смену.")
         duplicate = await self.db.fetchone(
@@ -83,7 +83,7 @@ class BookingService:
             (shift_id, worker_id),
         )
         if duplicate:
-            raise DomainError("Вы уже записаны на эту смену.")
+            raise ConflictError("Вы уже записаны на эту смену.")
         overlap = await self.db.fetchone(
             f"""SELECT s.title FROM bookings b JOIN shifts s ON s.id = b.shift_id
                 WHERE b.worker_id = ? AND b.status IN {_IN_ACTIVE}
@@ -91,7 +91,7 @@ class BookingService:
             (worker_id, shift.ends_at.isoformat(), shift.starts_at.isoformat()),
         )
         if overlap:
-            raise DomainError(f"Пересекается с другой вашей сменой: «{overlap['title']}».")
+            raise ConflictError(f"Пересекается с другой вашей сменой: «{overlap['title']}».")
         # Атомарная проверка свободных мест + вставка: защищает от гонки за последнее место.
         cur = await self.db.conn.execute(
             f"""INSERT INTO bookings (shift_id, worker_id, status, created_at)
@@ -102,18 +102,18 @@ class BookingService:
         )
         await self.db.conn.commit()
         if cur.rowcount != 1:
-            raise DomainError("Свободных мест не осталось 😔")
+            raise ConflictError("Свободных мест не осталось 😔")
         return await self.require(cur.lastrowid)
 
     # --- отмены ---------------------------------------------------------------
     async def cancel_by_worker(self, worker_id: int, booking_id: int) -> CancelResult:
         booking = await self.require_own(worker_id, booking_id)
         if booking.status != "booked":
-            raise DomainError("Эту запись уже нельзя отменить.")
+            raise ConflictError("Эту запись уже нельзя отменить.")
         shift = await self.shifts.require(booking.shift_id)
         now = self.clock.now()
         if now >= shift.starts_at:
-            raise DomainError("Смена уже началась — отменить запись нельзя.")
+            raise ConflictError("Смена уже началась — отменить запись нельзя.")
         late = shift.starts_at - now < timedelta(hours=self.settings.free_cancel_hours)
         status = "late_cancel" if late else "cancelled"
         changed = await self.db.execute_rowcount(
@@ -121,7 +121,7 @@ class BookingService:
             (status, now.isoformat(), booking_id),
         )
         if changed != 1:
-            raise DomainError("Эту запись уже нельзя отменить.")
+            raise ConflictError("Эту запись уже нельзя отменить.")
         worker = await self.users.add_strike(worker_id) if late else await self.users.require(worker_id)
         return CancelResult(await self.require(booking_id), shift, late, worker)
 
@@ -129,12 +129,12 @@ class BookingService:
         """Отмена смены работодателем. Возвращает id исполнителей, которых нужно уведомить."""
         shift = await self.shifts.require(shift_id)
         if shift.employer_id != employer_id:
-            raise DomainError("Смена не найдена.")
+            raise NotFoundError("Смена не найдена.")
         if shift.status != "open":
-            raise DomainError("Смена уже отменена или закрыта.")
+            raise ConflictError("Смена уже отменена или закрыта.")
         now = self.clock.now()
         if now >= shift.starts_at:
-            raise DomainError("Смена уже началась — отменить её нельзя.")
+            raise ConflictError("Смена уже началась — отменить её нельзя.")
         rows = await self.db.fetchall(
             "SELECT worker_id FROM bookings WHERE shift_id = ? AND status = 'booked'", (shift_id,)
         )
