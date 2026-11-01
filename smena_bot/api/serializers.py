@@ -88,7 +88,7 @@ def shift_json(shift, tz: ZoneInfo, *, employer=None, owner: bool = False, fundi
 
 def booking_json(booking, shift, tz: ZoneInfo, settings, *, employer=None, contact: bool = False,
                  rated: bool | None = None, embed_shift: bool = True, escrow: dict | None = None,
-                 dispute: dict | None = None) -> dict:
+                 dispute: dict | None = None, can_dispute: bool = False) -> dict:
     data = {
         "id": booking.id,
         "shift_id": booking.shift_id,
@@ -103,6 +103,7 @@ def booking_json(booking, shift, tz: ZoneInfo, settings, *, employer=None, conta
         "rate_until": iso(shift.ends_at + timedelta(days=settings.rating_window_days), tz),
         "escrow": escrow,
         "dispute": dispute,
+        "can_dispute": can_dispute,
     }
     if rated is not None:
         data["rated"] = rated
@@ -114,11 +115,12 @@ def booking_json(booking, shift, tz: ZoneInfo, settings, *, employer=None, conta
 
 
 def roster_json(entry, tz: ZoneInfo, *, rated: bool, escrow: dict | None = None,
-                dispute: dict | None = None) -> dict:
+                dispute: dict | None = None, can_dispute: bool = False) -> dict:
     booking, worker = entry.booking, entry.worker
     return {
         "escrow": escrow,
         "dispute": dispute,
+        "can_dispute": can_dispute,
         "id": booking.id,
         "status": booking.status,
         "created_at": iso(booking.created_at, tz),
@@ -214,14 +216,13 @@ def funding_json(funding, tz: ZoneInfo) -> dict:
     }
 
 
-def escrow_json(state, tz: ZoneInfo, *, can_dispute: bool = False) -> dict:
+def escrow_json(state, tz: ZoneInfo) -> dict:
     return {
         "status": state.status,  # held | disputed | released | paid | refunded | returned
         "amount": state.amount,
         "release_at": iso(state.release_at, tz),
         "payout_status": state.payout_status,
         "payout_error": state.payout_error,
-        "can_dispute": can_dispute,
     }
 
 

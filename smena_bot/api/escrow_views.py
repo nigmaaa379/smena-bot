@@ -17,10 +17,10 @@ async def booking_extras(c: ApiContext, booking: Booking, shift: Shift, role: st
     escrow = c.services.escrow
     state = await escrow.booking_escrow(booking, shift)
     dispute = await escrow.dispute_for(booking.id)
-    can = await escrow.can_dispute(booking, shift, role)
     return {
-        "escrow": escrow_json(state, c.tz, can_dispute=can) if state else None,
+        "escrow": escrow_json(state, c.tz) if state else None,
         "dispute": dispute_json(dispute, c.tz) if dispute else None,
+        "can_dispute": await escrow.can_dispute(booking, shift, role),
     }
 
 

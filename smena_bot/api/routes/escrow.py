@@ -77,4 +77,5 @@ async def open_dispute(request: web.Request) -> web.Response:
     role = "worker" if user.is_worker else "employer"
     extras = await booking_extras(c, view.booking, view.shift, role)
     return created({"dispute": dispute_json(view.dispute, c.tz), "escrow": extras["escrow"],
+                    "can_dispute": extras["can_dispute"],
                     "booking_id": view.booking.id, "booking_status": view.booking.status})

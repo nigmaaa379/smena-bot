@@ -92,7 +92,7 @@ async def _work(api, services, clock, tokens, provider):
     shift = await funded_shift(services, provider, start=START, pay=3000, slots=2)
     _, body, _ = await api.post(f"/api/v1/shifts/{shift.id}/bookings", token=tokens[WORKER])
     booking = body["data"]
-    assert booking["escrow"]["status"] == "held" and booking["escrow"]["can_dispute"] is False
+    assert booking["escrow"]["status"] == "held" and booking["can_dispute"] is False
     assert booking["shift"]["funded"] is True and booking["dispute"] is None
     clock.set(START)
     status, body, _ = await api.post(f"/api/v1/bookings/{booking['id']}/check-in",
@@ -107,7 +107,7 @@ async def test_confirm_pays_worker_automatically(world, clock, provider):
     _, body, _ = await api.get("/api/v1/me/earnings", token=tokens[WORKER])
     assert body["data"]["guaranteed"] == 3000
     _, body, _ = await api.get(f"/api/v1/shifts/{shift.id}/bookings", token=tokens[EMPLOYER])
-    assert body["data"][0]["escrow"]["status"] == "held" and body["data"][0]["escrow"]["can_dispute"] is True
+    assert body["data"][0]["escrow"]["status"] == "held" and body["data"][0]["can_dispute"] is True
     status, body, _ = await api.post(f"/api/v1/bookings/{booking_id}/confirm", token=tokens[EMPLOYER])
     assert status == 200
     assert "payout_paid" in api.notifier.names()
