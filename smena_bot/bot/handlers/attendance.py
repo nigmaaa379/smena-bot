@@ -14,8 +14,9 @@ from ...config import Settings
 from ...services.container import Services
 from ...services.errors import DomainError
 from .. import keyboards as kb
+from .. import messages
 from ..states import CheckIn
-from ..texts import fmt_money, h
+from ..texts import h
 from .admin import safe_send
 
 log = logging.getLogger(__name__)
@@ -98,9 +99,7 @@ async def _after_check_in(message: Message, state: FSMContext, result) -> None:
         f"Когда закончите — нажмите «🏁 Завершить смену» в «{kb.BTN_MY_SHIFTS}».",
         reply_markup=kb.worker_menu(),
     )
-    await safe_send(message.bot, result.shift.employer_id,
-                    f"🟢 {h(result.worker.full_name)} отметился на смене «{h(result.shift.title)}» "
-                    f"в {result.booking.checkin_at:%H:%M}.")
+    await safe_send(message.bot, result.shift.employer_id, messages.checked_in(result))
 
 
 async def check_in_location(message: Message, state: FSMContext, services: Services) -> None:
@@ -143,12 +142,13 @@ async def check_out(call: CallbackQuery, callback_data: CheckOutCb, services: Se
         f"🏁 Смена «{h(result.shift.title)}» завершена в {result.booking.checkout_at:%H:%M}.\n"
         "Ждём подтверждения работодателя — после него выплата встанет в очередь."
     )
-    await safe_send(
-        call.bot, result.shift.employer_id,
-        f"🏁 {h(result.worker.full_name)} завершил смену «{h(result.shift.title)}». Подтвердите выполнение:",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
-            text="✅ Подтвердить смену", callback_data=ConfirmCb(id=result.booking.id).pack())]]),
-    )
+    await safe_send(call.bot, result.shift.employer_id, messages.checked_out(result),
+                    reply_markup=confirm_kb(result.booking.id))
+
+
+def confirm_kb(booking_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+        text="✅ Подтвердить смену", callback_data=ConfirmCb(id=booking_id).pack())]])
 
 
 # --- Работодатель --------------------------------------------------------------
@@ -162,12 +162,8 @@ async def confirm(call: CallbackQuery, callback_data: ConfirmCb, services: Servi
     await call.answer("Смена подтверждена")
     await call.message.answer(f"✅ Смена {h(result.worker.full_name)} подтверждена. Оцените исполнителя:",
                               reply_markup=_rating_kb(result.booking.id))
-    await safe_send(
-        call.bot, result.worker.id,
-        f"✅ Работодатель подтвердил смену «{h(result.shift.title)}».\n"
-        f"💰 К выплате: {fmt_money(result.shift.pay)} — смотрите «{kb.BTN_EARNINGS}».\nОцените работодателя:",
-        reply_markup=_rating_kb(result.booking.id),
-    )
+    await safe_send(call.bot, result.worker.id, messages.booking_confirmed(result),
+                    reply_markup=_rating_kb(result.booking.id))
 
 
 async def no_show(call: CallbackQuery, callback_data: NoShowCb, services: Services) -> None:

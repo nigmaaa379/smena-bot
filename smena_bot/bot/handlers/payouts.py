@@ -15,6 +15,7 @@ from ...services.container import Services
 from ...services.errors import DomainError
 from ...services.payouts import Earnings, PayoutView
 from .. import keyboards as kb
+from .. import messages
 from ..states import PayoutBank
 from ..texts import fmt_money, h
 from .admin import is_admin, safe_send
@@ -134,11 +135,7 @@ async def admin_mark_paid(call: CallbackQuery, callback_data: PaidCb, services: 
     await call.answer("Отмечено")
     await call.message.answer(f"✅ Выплата #{view.payout.id} отмечена: {h(view.worker.full_name)}, "
                               f"{fmt_money(view.payout.amount)}.")
-    await safe_send(
-        call.bot, view.worker.id,
-        f"💸 Выплата {fmt_money(view.payout.amount)} за смену «{h(view.shift.title)}» "
-        f"{view.shift.starts_at:%d.%m} отправлена по СБП. Проверьте поступление в банке.",
-    )
+    await safe_send(call.bot, view.worker.id, messages.payout_paid(view))
 
 
 async def admin_payouts_csv(message: Message, services: Services) -> None:

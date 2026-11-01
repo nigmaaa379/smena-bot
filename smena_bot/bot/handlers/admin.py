@@ -10,6 +10,7 @@ from aiogram.filters import Command, CommandObject
 from aiogram.filters.callback_data import CallbackData
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
+from .. import messages
 from ...models import User
 from ...services.container import Services
 from ...services.errors import DomainError
@@ -66,11 +67,11 @@ async def admin_decision(call: CallbackQuery, callback_data: AdminCb, services: 
     try:
         if callback_data.action == "verify":
             user = await services.users.verify_employer(callback_data.user_id)
-            await safe_send(call.bot, user.id, "✅ Компания проверена! Теперь можно публиковать смены: «➕ Создать смену».")
+            await safe_send(call.bot, user.id, messages.EMPLOYER_APPROVED)
             verdict = "✅ Подтверждена"
         else:
             user = await services.users.set_blocked(callback_data.user_id, True)
-            await safe_send(call.bot, user.id, "❌ Заявка компании отклонена. Свяжитесь с поддержкой для уточнения.")
+            await safe_send(call.bot, user.id, messages.EMPLOYER_REJECTED)
             verdict = "❌ Отклонена"
     except DomainError as err:
         await call.answer(err.message, show_alert=True)

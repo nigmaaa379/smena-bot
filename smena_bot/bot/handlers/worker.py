@@ -12,6 +12,7 @@ from ...regions import REGIONS, is_supported_city
 from ...services.container import Services
 from ...services.errors import DomainError
 from .. import keyboards as kb
+from .. import messages
 from ..texts import fmt_money, shift_card, h
 from .admin import safe_send
 
@@ -154,11 +155,7 @@ async def book_shift(call: CallbackQuery, callback_data: kb.BookCb, services: Se
         f"Бесплатная отмена — не позже чем за {services.settings.free_cancel_hours} ч до начала.",
         reply_markup=kb.worker_menu(),
     )
-    await safe_send(
-        call.bot, shift.employer_id,
-        f"👤 На смену «{h(shift.title)}» {shift.starts_at:%d.%m %H:%M} записался {h(user.full_name)} "
-        f"(мест осталось: {max(shift.free_slots, 0)}).",
-    )
+    await safe_send(call.bot, shift.employer_id, messages.shift_booked(shift, user))
 
 
 # --- Мои смены ----------------------------------------------------------------------
@@ -223,11 +220,7 @@ async def cancel_booking(call: CallbackQuery, callback_data: kb.CancelBookingCb,
         if result.worker.blocked:
             note += "\n🚫 Аккаунт заблокирован. Напишите в поддержку."
     await call.message.edit_text(f"Запись на «{h(result.shift.title)}» отменена.{note}")
-    await safe_send(
-        call.bot, result.shift.employer_id,
-        f"↩️ {h(result.worker.full_name)} отменил(а) запись на «{h(result.shift.title)}» "
-        f"{result.shift.starts_at:%d.%m %H:%M}. Место снова доступно в поиске.",
-    )
+    await safe_send(call.bot, result.shift.employer_id, messages.booking_cancelled(result))
 
 
 async def cancel_booking_noop(call: CallbackQuery) -> None:

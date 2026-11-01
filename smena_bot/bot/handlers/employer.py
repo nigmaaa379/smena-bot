@@ -15,6 +15,7 @@ from ...services.errors import DomainError
 from ...services.shifts import MAX_SLOTS, MAX_PAY, MIN_PAY, ShiftDraft
 from ...services.validation import parse_positive_int, parse_shift_date, parse_time_range
 from .. import keyboards as kb
+from .. import messages
 from ..states import CreateShift
 from ..texts import h, shift_card
 from .admin import safe_send
@@ -297,11 +298,7 @@ async def cancel_shift(call: CallbackQuery, callback_data: kb.CancelShiftCb, ser
     await call.answer("Смена отменена")
     await call.message.edit_text(f"❌ Смена «{h(shift.title)}» отменена. Уведомлено исполнителей: {len(worker_ids)}.")
     for worker_id in worker_ids:
-        await safe_send(
-            call.bot, worker_id,
-            f"❌ Работодатель отменил смену «{h(shift.title)}» {shift.starts_at:%d.%m %H:%M}. "
-            f"Штрафа нет — подберите другую смену: «{kb.BTN_FIND}».",
-        )
+        await safe_send(call.bot, worker_id, messages.shift_cancelled(shift))
 
 
 class _PreviewShift:
