@@ -71,6 +71,7 @@ class Shift:
     slots: int
     description: str
     status: str
+    checkin_code: str = ""
     booked: int = 0  # количество активных записей (заполняется запросом)
 
     @property
@@ -90,6 +91,7 @@ class Shift:
             address=row["address"], lat=row["lat"], lon=row["lon"],
             starts_at=_dt(row["starts_at"]), ends_at=_dt(row["ends_at"]), pay=row["pay"],
             slots=row["slots"], description=row["description"], status=row["status"],
+            checkin_code=row["checkin_code"] if "checkin_code" in keys else "",
             booked=row["booked"] if "booked" in keys else 0,
         )
 

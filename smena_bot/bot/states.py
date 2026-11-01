@@ -30,3 +30,7 @@ class CreateShift(StatesGroup):
     location = State()
     description = State()
     confirm = State()
+
+
+class CheckIn(StatesGroup):
+    waiting = State()

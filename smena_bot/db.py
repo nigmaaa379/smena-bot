@@ -84,6 +84,14 @@ CREATE TABLE IF NOT EXISTS ratings (
 """
 
 
+# Миграции поверх SCHEMA. Номер версии хранится в PRAGMA user_version.
+# Добавляйте только в конец списка; уже применённые миграции не меняйте.
+MIGRATIONS: list[str] = [
+    # 1: код для отметки прихода без геопозиции
+    "ALTER TABLE shifts ADD COLUMN checkin_code TEXT NOT NULL DEFAULT ''",
+]
+
+
 class Database:
     """Тонкая обёртка над aiosqlite. Все запросы — только параметризованные."""
 
@@ -97,6 +105,15 @@ class Database:
         await self._conn.execute("PRAGMA foreign_keys = ON")
         await self._conn.execute("PRAGMA journal_mode = WAL")
         await self._conn.executescript(SCHEMA)
+        await self._migrate()
+        await self._conn.commit()
+
+    async def _migrate(self) -> None:
+        cur = await self._conn.execute("PRAGMA user_version")
+        version = (await cur.fetchone())[0]
+        for number, statement in enumerate(MIGRATIONS[version:], start=version + 1):
+            await self._conn.executescript(statement)
+            await self._conn.execute(f"PRAGMA user_version = {number}")
         await self._conn.commit()
 
     async def close(self) -> None:

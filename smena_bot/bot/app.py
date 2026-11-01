@@ -6,13 +6,14 @@ from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
 
 from ..services.container import Services
-from .handlers import admin, employer, start, worker
+from .handlers import admin, attendance, employer, start, worker
 
 
 def build_dispatcher(services: Services) -> Dispatcher:
     dp = Dispatcher(storage=MemoryStorage(), services=services)
     # Порядок важен: команды и меню раньше «ловушек» свободного текста.
-    dp.include_routers(admin.create_router(), start.create_router(), employer.create_router(), worker.create_router())
+    dp.include_routers(admin.create_router(), start.create_router(), employer.create_router(), worker.create_router(),
+                       attendance.create_router())
     return dp
 
 

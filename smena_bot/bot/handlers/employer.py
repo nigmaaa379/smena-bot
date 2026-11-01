@@ -191,7 +191,11 @@ async def shift_publish(call: CallbackQuery, callback_data: PublishCb, state: FS
         return
     await state.clear()
     log.info("shift created id=%s employer=%s", shift.id, shift.employer_id)
-    await call.message.edit_text(f"✅ Смена опубликована (№{shift.id})\n\n" + shift_card(shift))
+    await call.message.edit_text(
+        f"✅ Смена опубликована (№{shift.id})\n\n" + shift_card(shift)
+        + f"\n\n🔑 Код для отметки на месте: <code>{shift.checkin_code}</code> — "
+        "сообщите его исполнителям, если у них не сработает геопозиция."
+    )
     await call.message.answer("Исполнители уже видят смену в поиске 👇", reply_markup=kb.employer_menu())
     spawn(broadcast_new_shift(call.bot, services, shift))
 
@@ -246,10 +250,10 @@ def roster_text(roster) -> str:
     return "\n".join(lines)
 
 
-def employer_shift_kb(shift, roster) -> InlineKeyboardMarkup:
+def employer_shift_kb(shift, roster, services: Services) -> InlineKeyboardMarkup:
     from .attendance import employer_attendance_buttons
 
-    rows = employer_attendance_buttons(shift, roster)
+    rows = employer_attendance_buttons(shift, roster, services.clock.now(), services.settings)
     if shift.status == "open":
         rows.append([InlineKeyboardButton(text="❌ Отменить смену", callback_data=kb.CancelShiftCb(id=shift.id).pack())])
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -261,10 +265,10 @@ async def employer_shift_detail(call: CallbackQuery, callback_data: kb.EmpShiftC
         return
     await call.answer()
     roster = await services.bookings.roster(shift.id)
-    status = "" if shift.status == "open" else "\n❌ Смена отменена"
+    status = f"\n🔑 Код для отметки на месте: <code>{shift.checkin_code}</code>" if shift.status == "open" else "\n❌ Смена отменена"
     await call.message.answer(
         f"{shift_card(shift)}{status}\n\n<b>Исполнители</b>\n{roster_text(roster)}",
-        reply_markup=employer_shift_kb(shift, roster),
+        reply_markup=employer_shift_kb(shift, roster, services),
     )
 
 
