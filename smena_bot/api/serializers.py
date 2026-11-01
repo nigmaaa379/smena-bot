@@ -119,3 +119,27 @@ def roster_json(entry, tz: ZoneInfo, *, rated: bool) -> dict:
         "worker": {"name": worker.full_name, "phone": worker.phone, "rating": worker.rating,
                    "rating_count": worker.rating_count, "strikes": worker.strikes},
     }
+
+
+def payout_json(view, tz: ZoneInfo) -> dict:
+    payout, shift = view.payout, view.shift
+    return {
+        "id": payout.id,
+        "amount": payout.amount,
+        "status": payout.status,
+        "created_at": iso(payout.created_at, tz),
+        "paid_at": iso(payout.paid_at, tz),
+        "shift": {"id": shift.id, "title": shift.title, "starts_at": iso(shift.starts_at, tz)},
+    }
+
+
+def earnings_json(earnings, user, tz: ZoneInfo) -> dict:
+    return {
+        "pending": earnings.pending,
+        "paid": earnings.paid,
+        "month": earnings.month,
+        "completed": earnings.completed,
+        "payout_bank": user.payout_bank,
+        "payout_phone": user.phone,
+        "recent": [payout_json(v, tz) for v in earnings.recent],
+    }

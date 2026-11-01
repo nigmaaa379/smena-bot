@@ -11,9 +11,12 @@ from ..db import Database
 from ..geo import distance_m
 from ..models import Booking, Shift, User
 from .bookings import BookingService
-from .errors import ConflictError, DomainError, NotFoundError
+from .errors import ConflictError, DomainError, NotFoundError, PermissionDeniedError
 from .shifts import ShiftService
 from .users import UserService
+
+
+MAX_CODE_ATTEMPTS = 5  # после 5 неверных кодов — только геопозиция: 4 цифры не перебрать
 
 
 @dataclass(frozen=True)
@@ -82,8 +85,14 @@ class AttendanceService:
 
     async def check_in_by_code(self, worker_id: int, booking_id: int, code: str) -> AttendanceResult:
         booking, shift = await self._check_in(worker_id, booking_id)
+        attempts = await self.db.fetchone("SELECT code_attempts FROM bookings WHERE id = ?", (booking.id,))
+        if attempts["code_attempts"] >= MAX_CODE_ATTEMPTS:
+            raise PermissionDeniedError(
+                "Слишком много неверных кодов. Отметьтесь по геопозиции на объекте или свяжитесь с работодателем."
+            )
         # compare_digest — сравнение без утечки по времени
         if not shift.checkin_code or not hmac.compare_digest(code.strip(), shift.checkin_code):
+            await self.db.execute("UPDATE bookings SET code_attempts = code_attempts + 1 WHERE id = ?", (booking.id,))
             raise DomainError("Неверный код. Уточните его у работодателя на объекте.")
         await self._transition(booking.id, ("booked",), "checked_in", "checkin_at")
         return await self._result(booking.id)

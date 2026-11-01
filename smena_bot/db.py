@@ -126,6 +126,8 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX IF NOT EXISTS idx_app_sessions_user ON app_sessions(telegram_id);
     """,
+    # 5: счётчик неверных кодов отметки — 4 цифры нельзя перебирать
+    "ALTER TABLE bookings ADD COLUMN code_attempts INTEGER NOT NULL DEFAULT 0",
 ]
 
 
