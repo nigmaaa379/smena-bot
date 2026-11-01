@@ -102,6 +102,9 @@ class PayoutService:
 
     async def mark_paid(self, admin_id: int, payout_id: int) -> PayoutView:
         self._require_admin(admin_id)
+        current = await self.db.fetchone("SELECT provider_payout_id FROM payouts WHERE id = ?", (payout_id,))
+        if current is not None and current["provider_payout_id"]:
+            raise ConflictError("Выплата уже отправлена через платёжный сервис — дождитесь результата.")
         changed = await self.db.execute_rowcount(
             "UPDATE payouts SET status = 'paid', paid_at = ?, paid_by = ? WHERE id = ? AND status = 'pending'",
             (self.clock.now().isoformat(), admin_id, payout_id),
