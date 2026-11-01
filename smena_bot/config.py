@@ -18,6 +18,7 @@ class Settings:
     checkin_radius_m: int = 300      # допустимое расстояние геоотметки от адреса смены
     reminder_before_min: int = 120   # напоминание исполнителю за N минут до начала
     no_show_after_min: int = 60      # авто-невыход через N минут после начала без отметки
+    rating_window_days: int = 7      # оценить смену можно в течение N дней после окончания
 
     @classmethod
     def from_env(cls) -> "Settings":

@@ -190,7 +190,7 @@ async def notify_no_show(bot, services: Services, result) -> None:
     await safe_send(bot, worker.id, text)
 
 
-def _rating_kb(booking_id: int) -> InlineKeyboardMarkup | None:
+def _rating_kb(booking_id: int) -> InlineKeyboardMarkup:
     from .ratings import rating_kb  # клавиатура оценок живёт в модуле рейтингов
 
     return rating_kb(booking_id)

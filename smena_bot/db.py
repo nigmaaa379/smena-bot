@@ -96,6 +96,14 @@ MIGRATIONS: list[str] = [
     CREATE INDEX IF NOT EXISTS idx_payouts_worker ON payouts(worker_id, status);
     CREATE INDEX IF NOT EXISTS idx_payouts_status ON payouts(status, created_at);
     """,
+    # 3: рейтинг пересчитывается триггером атомарно вместе со вставкой оценки
+    """
+    CREATE TRIGGER IF NOT EXISTS trg_ratings_apply AFTER INSERT ON ratings
+    BEGIN
+        UPDATE users SET rating_sum = rating_sum + NEW.score, rating_count = rating_count + 1
+        WHERE id = NEW.to_id;
+    END;
+    """,
 ]
 
 
