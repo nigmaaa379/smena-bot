@@ -130,6 +130,8 @@ class ShiftService:
         """Открытые будущие смены со свободными местами, ближайшие — первыми."""
         sql = _SELECT + " WHERE s.status = 'open' AND s.city = ? AND s.starts_at > ?"
         params: list = [city, self.clock.now().isoformat()]
+        if self.settings.funding_required:
+            sql += " AND s.funded = 1"  # безопасная сделка: в поиске только оплаченные смены
         if category:
             sql += " AND s.category = ?"
             params.append(category)
