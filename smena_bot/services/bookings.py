@@ -82,6 +82,8 @@ class BookingService:
         now = self.clock.now()
         if shift.status != "open":
             raise ConflictError("Смена отменена работодателем.")
+        if self.settings.funding_required and not shift.funded:
+            raise ConflictError("Работодатель ещё не оплатил смену — запись откроется после оплаты.")
         if shift.starts_at - now < MIN_BOOK_BEFORE:
             raise ConflictError("Запись на эту смену уже закрыта.")
         if shift.employer_id == worker_id:

@@ -117,6 +117,8 @@ class AttendanceService:
         booking, shift = await self._employer_booking(employer_id, booking_id)
         if booking.status not in ("checked_in", "checked_out"):
             raise ConflictError("Подтвердить можно только смену, на которую исполнитель отметился.")
+        if await self.db.fetchone("SELECT 1 FROM disputes WHERE booking_id = ? AND status = 'open'", (booking.id,)):
+            raise ConflictError("По смене открыт спор — решение примет поддержка НаСмену.")
         await self._complete(booking, shift)
         return await self._result(booking.id)
 
@@ -133,7 +135,8 @@ class AttendanceService:
         deadline = self.clock.now() - timedelta(hours=self.settings.auto_confirm_after_h)
         rows = await self.db.fetchall(
             """SELECT b.id FROM bookings b JOIN shifts s ON s.id = b.shift_id
-               WHERE b.status IN ('checked_in', 'checked_out') AND s.ends_at <= ?""",
+               WHERE b.status IN ('checked_in', 'checked_out') AND s.ends_at <= ?
+                 AND NOT EXISTS (SELECT 1 FROM disputes x WHERE x.booking_id = b.id AND x.status = 'open')""",
             (deadline.isoformat(),),
         )
         results = []

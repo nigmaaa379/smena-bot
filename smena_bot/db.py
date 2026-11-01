@@ -128,6 +128,49 @@ MIGRATIONS: list[str] = [
     """,
     # 5: счётчик неверных кодов отметки — 4 цифры нельзя перебирать
     "ALTER TABLE bookings ADD COLUMN code_attempts INTEGER NOT NULL DEFAULT 0",
+    # 6: безопасная сделка — оплата смены заранее, споры, автоматические выплаты через провайдера
+    """
+    ALTER TABLE shifts ADD COLUMN funded INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE IF NOT EXISTS escrow_deposits (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        shift_id            INTEGER NOT NULL REFERENCES shifts(id),
+        employer_id         INTEGER NOT NULL REFERENCES users(id),
+        amount              INTEGER NOT NULL,          -- фонд оплаты исполнителям: pay × slots, ₽
+        fee                 INTEGER NOT NULL DEFAULT 0, -- комиссия сервиса, ₽
+        status              TEXT NOT NULL DEFAULT 'pending'
+                            CHECK (status IN ('pending', 'succeeded', 'cancelled', 'settled')),
+        provider            TEXT NOT NULL,
+        provider_payment_id TEXT UNIQUE,
+        provider_deal_id    TEXT,
+        confirmation_url    TEXT,
+        refunded_amount     INTEGER NOT NULL DEFAULT 0,
+        provider_refund_id  TEXT,
+        created_at          TEXT NOT NULL,
+        paid_at             TEXT,
+        settled_at          TEXT
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_deposits_live ON escrow_deposits(shift_id) WHERE status != 'cancelled';
+    CREATE INDEX IF NOT EXISTS idx_deposits_status ON escrow_deposits(status);
+    CREATE TABLE IF NOT EXISTS disputes (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        booking_id          INTEGER NOT NULL UNIQUE REFERENCES bookings(id),
+        opened_by           INTEGER NOT NULL REFERENCES users(id),
+        opened_role         TEXT NOT NULL CHECK (opened_role IN ('worker', 'employer')),
+        reason              TEXT NOT NULL,
+        comment             TEXT NOT NULL DEFAULT '',
+        status              TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved')),
+        resolution          TEXT CHECK (resolution IN ('worker', 'employer', 'split')),
+        worker_amount       INTEGER,
+        resolution_comment  TEXT,
+        resolved_by         INTEGER,
+        created_at          TEXT NOT NULL,
+        resolved_at         TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_disputes_status ON disputes(status, created_at);
+    ALTER TABLE payouts ADD COLUMN provider_payout_id TEXT;
+    ALTER TABLE payouts ADD COLUMN payout_attempts INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE payouts ADD COLUMN payout_error TEXT;
+    """,
 ]
 
 

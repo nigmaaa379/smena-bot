@@ -29,6 +29,24 @@ class Settings:
     api_login_rate_limit: int = 10   # новых входов в минуту на IP
     login_ttl_s: int = 300           # срок жизни ссылки входа через Telegram
     session_ttl_days: int = 30       # срок жизни сессии приложения
+    # Безопасная сделка: работодатель заранее оплачивает смену, деньги у платёжного партнёра.
+    payment_provider: str = ""       # "" — выключено (выплаты вручную), "fake" — разработка, "yookassa"
+    escrow_required: int = 1         # 1 — смену видят исполнители только после оплаты
+    escrow_fee_pct: int = 0          # комиссия сервиса сверх фонда оплаты, %
+    dispute_window_h: int = 72       # исполнитель может открыть спор N часов после конца смены
+    payout_max_attempts: int = 3     # после N неудачных автоматических выплат — вручную админом
+    yookassa_shop_id: str = ""
+    yookassa_secret_key: str = ""
+    payment_return_url: str = "https://nasmenu.ru/payment/done"
+
+    @property
+    def escrow_enabled(self) -> bool:
+        return bool(self.payment_provider)
+
+    @property
+    def funding_required(self) -> bool:
+        """Смену нужно оплатить до публикации."""
+        return self.escrow_enabled and bool(self.escrow_required)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -49,8 +67,21 @@ class Settings:
             if not raw.strip().isdigit():
                 raise RuntimeError(f"{f.name.upper()} должен быть неотрицательным целым числом")
             rules[f.name] = int(raw)
+        provider = os.getenv("PAYMENT_PROVIDER", "").strip().lower()
+        if provider not in ("", "fake", "yookassa"):
+            raise RuntimeError("PAYMENT_PROVIDER: пусто, fake или yookassa")
+        shop_id = os.getenv("YOOKASSA_SHOP_ID", "").strip()
+        secret_key = os.getenv("YOOKASSA_SECRET_KEY", "").strip()
+        if provider == "yookassa" and not (shop_id and secret_key):
+            raise RuntimeError("Для PAYMENT_PROVIDER=yookassa нужны YOOKASSA_SHOP_ID и YOOKASSA_SECRET_KEY")
+        return_url = os.getenv("PAYMENT_RETURN_URL", "").strip()
+        if return_url:
+            rules["payment_return_url"] = return_url
         return cls(
             bot_token=token,
+            payment_provider=provider,
+            yookassa_shop_id=shop_id,
+            yookassa_secret_key=secret_key,
             db_path=os.getenv("DB_PATH", "smena.db"),
             admin_ids=admins,
             timezone=os.getenv("TZ", "Europe/Moscow"),

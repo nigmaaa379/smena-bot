@@ -74,6 +74,7 @@ class Shift:
     description: str
     status: str
     checkin_code: str = ""
+    funded: bool = False  # фонд оплаты внесён работодателем (безопасная сделка)
     booked: int = 0  # количество активных записей (заполняется запросом)
 
     @property
@@ -94,6 +95,7 @@ class Shift:
             starts_at=_dt(row["starts_at"]), ends_at=_dt(row["ends_at"]), pay=row["pay"],
             slots=row["slots"], description=row["description"], status=row["status"],
             checkin_code=row["checkin_code"] if "checkin_code" in keys else "",
+            funded=bool(row["funded"]) if "funded" in keys else False,
             booked=row["booked"] if "booked" in keys else 0,
         )
 
@@ -129,11 +131,79 @@ class Payout:
     created_at: datetime
     paid_at: datetime | None
     paid_by: int | None = None
+    provider_payout_id: str | None = None
+    payout_attempts: int = 0
+    payout_error: str | None = None
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> "Payout":
+        keys = row.keys()
         return cls(
             id=row["id"], booking_id=row["booking_id"], worker_id=row["worker_id"],
             amount=row["amount"], status=row["status"], created_at=_dt(row["created_at"]),
             paid_at=_dt(row["paid_at"]), paid_by=row["paid_by"],
+            provider_payout_id=row["provider_payout_id"] if "provider_payout_id" in keys else None,
+            payout_attempts=row["payout_attempts"] if "payout_attempts" in keys else 0,
+            payout_error=row["payout_error"] if "payout_error" in keys else None,
+        )
+
+
+@dataclass(frozen=True)
+class Deposit:
+    """Оплата смены работодателем, которую держит платёжный партнёр до расчёта."""
+
+    id: int
+    shift_id: int
+    employer_id: int
+    amount: int
+    fee: int
+    status: str
+    provider: str
+    provider_payment_id: str | None
+    provider_deal_id: str | None
+    confirmation_url: str | None
+    refunded_amount: int
+    created_at: datetime
+    paid_at: datetime | None
+    settled_at: datetime | None
+
+    @property
+    def total(self) -> int:
+        return self.amount + self.fee
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> "Deposit":
+        return cls(
+            id=row["id"], shift_id=row["shift_id"], employer_id=row["employer_id"], amount=row["amount"],
+            fee=row["fee"], status=row["status"], provider=row["provider"],
+            provider_payment_id=row["provider_payment_id"], provider_deal_id=row["provider_deal_id"],
+            confirmation_url=row["confirmation_url"], refunded_amount=row["refunded_amount"],
+            created_at=_dt(row["created_at"]), paid_at=_dt(row["paid_at"]), settled_at=_dt(row["settled_at"]),
+        )
+
+
+@dataclass(frozen=True)
+class Dispute:
+    id: int
+    booking_id: int
+    opened_by: int
+    opened_role: str
+    reason: str
+    comment: str
+    status: str
+    resolution: str | None
+    worker_amount: int | None
+    resolution_comment: str | None
+    resolved_by: int | None
+    created_at: datetime
+    resolved_at: datetime | None
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> "Dispute":
+        return cls(
+            id=row["id"], booking_id=row["booking_id"], opened_by=row["opened_by"],
+            opened_role=row["opened_role"], reason=row["reason"], comment=row["comment"],
+            status=row["status"], resolution=row["resolution"], worker_amount=row["worker_amount"],
+            resolution_comment=row["resolution_comment"], resolved_by=row["resolved_by"],
+            created_at=_dt(row["created_at"]), resolved_at=_dt(row["resolved_at"]),
         )
