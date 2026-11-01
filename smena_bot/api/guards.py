@@ -43,6 +43,7 @@ async def current_employer(request: web.Request) -> User:
 
 
 def require_admin(request: web.Request) -> int:
+    telegram_id = principal(request).telegram_id  # аноним — 401, не администратор — 403
     if not is_admin(request):
         raise forbidden()
-    return principal(request).telegram_id
+    return telegram_id

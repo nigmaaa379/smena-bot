@@ -143,3 +143,45 @@ def earnings_json(earnings, user, tz: ZoneInfo) -> dict:
         "payout_phone": user.phone,
         "recent": [payout_json(v, tz) for v in earnings.recent],
     }
+
+
+def admin_user_json(user) -> dict:
+    """Карточка для администратора: полные реквизиты нужны для проверки компании и выплат."""
+    return {
+        "id": user.id,
+        "role": user.role,
+        "full_name": user.full_name,
+        "company_name": user.company_name,
+        "phone": user.phone,
+        "region": user.region,
+        "city": user.city,
+        "inn": user.inn,
+        "verified": user.verified,
+        "blocked": user.blocked,
+        "strikes": user.strikes,
+        "rating": user.rating,
+        "rating_count": user.rating_count,
+    }
+
+
+def admin_payout_json(view, tz: ZoneInfo) -> dict:
+    data = payout_json(view, tz)
+    worker = view.worker
+    data["worker"] = {"id": worker.id, "name": worker.full_name, "phone": worker.phone,
+                      "bank": worker.payout_bank, "inn": worker.inn}
+    return data
+
+
+def stats_json(stats) -> dict:
+    return {
+        "workers": stats.workers,
+        "employers": stats.employers,
+        "employers_pending": stats.employers_pending,
+        "blocked": stats.blocked,
+        "open_shifts": stats.open_shifts,
+        "bookings_30d": stats.bookings_30d,
+        "fill_rate": stats.fill_rate,
+        "payouts_pending": stats.payouts_pending,
+        "payouts_paid_30d": stats.payouts_paid_30d,
+        "workers_by_region": stats.workers_by_region,
+    }
