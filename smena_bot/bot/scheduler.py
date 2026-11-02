@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import timedelta
 
 from aiogram import Bot
 from aiogram.types import InlineKeyboardMarkup
@@ -12,10 +13,14 @@ from .handlers import notifications
 from .handlers.admin import safe_send
 from .handlers.attendance import attendance_buttons, notify_no_show
 from .handlers.ratings import rating_kb
+from ..services.control import digest_text
 from .notifier import TelegramNotifier
 from .texts import fmt_money, h
 
 log = logging.getLogger(__name__)
+
+CONTROL_EVERY = timedelta(minutes=15)
+DIGEST_SIZE = 10
 
 
 class Scheduler:
@@ -25,6 +30,7 @@ class Scheduler:
         self.interval_s = interval_s if interval_s is not None else services.settings.scheduler_interval_s
         self._stop = asyncio.Event()
         self._task: asyncio.Task | None = None
+        self._control_at = None   # время последнего прогона Центра контроля
 
     # --- цикл -------------------------------------------------------------------------
     async def tick(self) -> dict[str, int]:
@@ -33,7 +39,7 @@ class Scheduler:
         jobs = (("reminders", self._reminders), ("no_shows", self._no_shows),
                 ("auto_confirmed", self._auto_confirm), ("closed", self._close),
                 ("funded", self._funding), ("paid_out", self._payouts), ("settled", self._settle),
-                ("tax_checked", self._tax_checks))
+                ("tax_checked", self._tax_checks), ("control", self._control))
         for name, job in jobs:
             try:
                 report[name] = await job()
@@ -156,3 +162,22 @@ class Scheduler:
                 await safe_send(self.bot, user.id, tax_text(user))
                 await self._pause()
         return len(changed)
+
+    # --- Центр контроля ---------------------------------------------------------------
+    async def _control(self) -> int:
+        """Раз в CONTROL_EVERY прогоняет проверки и шлёт администраторам дайджест новых проблем."""
+        now = self.services.clock.now()
+        if self._control_at is not None and self._control_at <= now < self._control_at + CONTROL_EVERY:
+            return 0
+        self._control_at = now
+        report = await self.services.control.run()
+        fresh = await self.services.control.unnotified(limit=200)
+        admins = self.services.settings.admin_ids
+        if fresh and admins:
+            text = digest_text(fresh[:DIGEST_SIZE], await self.services.control.summary(),
+                               more=max(0, len(fresh) - DIGEST_SIZE), base_url=self.services.settings.public_url)
+            for admin_id in sorted(admins):
+                await safe_send(self.bot, admin_id, text, disable_web_page_preview=True)
+        if fresh:
+            await self.services.control.mark_notified([f["id"] for f in fresh])
+        return report.new

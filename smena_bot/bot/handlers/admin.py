@@ -174,7 +174,8 @@ ADMIN_HELP = (
     "/payouts — начисления к выплате, отметка «выплачено»\n"
     "/payouts_csv — реестр выплат в CSV\n"
     "/stats — статистика сервиса\n"
-    "/block &lt;id&gt;, /unblock &lt;id&gt; — блокировка пользователя"
+    "/block &lt;id&gt;, /unblock &lt;id&gt; — блокировка пользователя\n"
+    "/control — Центр контроля: открытые проблемы и метрики (/control run — проверить сейчас)"
 )
 
 
@@ -211,6 +212,59 @@ async def admin_stats(message: Message, services: Services) -> None:
     await message.answer(stats_text(await services.stats.overview()))
 
 
+CONTROL_TOP = 10
+CONTROL_KPIS = ("fill_rate", "no_show_rate", "gmv", "commission", "leak_rate", "employer_churn")
+
+
+def control_text(summary: dict, findings: list[dict], kpis: list[dict], *, total: int, base_url: str,
+                 last_run: dict | None) -> str:
+    from ..texts import fmt_money
+
+    icons = {"critical": "🔴", "warning": "🟠", "info": "🔵"}
+    s = summary["by_severity"]
+    lines = ["🛡 <b>Центр контроля</b>",
+             f"Открыто: {summary['open']} — 🔴 {s['critical']} · 🟠 {s['warning']} · 🔵 {s['info']}"]
+    if last_run:
+        failed = f" (сбой: {h(', '.join(last_run['failed']))})" if last_run["failed"] else ""
+        lines.append(f"Последняя проверка: {h(last_run['finished_at'][:16].replace('T', ' '))}{failed}")
+    if findings:
+        lines.append("")
+        for f in findings:
+            lines.append(f"{icons.get(f['severity'], '•')} <b>{h(f['title'])}</b> — {h(f['action'])}")
+        if total > len(findings):
+            lines.append(f"…и ещё {total - len(findings)}")
+    else:
+        lines.append("\nКритичных проблем и предупреждений нет ✅")
+    shown = [k for k in kpis if k["key"] in CONTROL_KPIS and k["value"] is not None]
+    if shown:
+        lines.append("\n<b>Метрики за 30 дней</b>")
+        for k in shown:
+            mark = "✅" if k["ok"] is True else "⚠️" if k["ok"] is False else "▫️"
+            value = fmt_money(k["value"]) if k["unit"] == "₽" else f"{k['value']}{k['unit'] and ' ' + k['unit']}"
+            lines.append(f"{mark} {h(k['title'])}: {h(value)}")
+    if base_url:
+        lines.append(f"\nВеб-панель: {h(base_url.rstrip('/'))}/admin")
+    return "\n".join(lines)
+
+
+async def admin_control(message: Message, command: CommandObject, services: Services) -> None:
+    if not is_admin(services, message.from_user.id):
+        return
+    control = services.control
+    if (command.args or "").strip().lower() == "run":
+        report = await control.run()
+        failed = f", сбой: {', '.join(report.failed)}" if report.failed else ""
+        await message.answer(f"🔍 Проверка завершена: новых {report.new}, решилось {report.resolved}{h(failed)}.")
+    critical, total_c = await control.list_findings(status="open", severity="critical", limit=CONTROL_TOP)
+    warning, total_w = await control.list_findings(status="open", severity="warning",
+                                                   limit=max(1, CONTROL_TOP - len(critical)))
+    findings = (critical + warning)[:CONTROL_TOP]
+    await message.answer(control_text(await control.summary(), findings, await control.kpis(),
+                                      total=total_c + total_w, base_url=services.settings.public_url,
+                                      last_run=await control.last_run()),
+                         disable_web_page_preview=True)
+
+
 SUPPORT_REF = re.compile(r"^" + re.escape(messages.SUPPORT_HEADER) + r"(\d{1,10})\b")
 
 
@@ -243,4 +297,5 @@ def create_router() -> Router:
     router.message.register(block_user, Command("block", "unblock"))
     router.message.register(admin_help, Command("admin"))
     router.message.register(admin_stats, Command("stats"))
+    router.message.register(admin_control, Command("control"))
     return router
