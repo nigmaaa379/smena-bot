@@ -37,7 +37,12 @@ class Settings:
     payout_max_attempts: int = 3     # после N неудачных автоматических выплат — вручную админом
     yookassa_shop_id: str = ""
     yookassa_secret_key: str = ""
-    payment_return_url: str = "https://nasmenu.ru/payment/done"
+    payment_return_url: str = "https://api.nasmenu.ru/payment/done"
+    # Публичные документы (отдаёт Caddy из deploy/site, см. docs/DEPLOY.md)
+    privacy_url: str = "https://api.nasmenu.ru/legal/privacy"
+    terms_url: str = "https://api.nasmenu.ru/legal/terms"
+    support_contact: str = ""        # e-mail или @username поддержки — показывается в приложениях
+    error_alerts: int = 1            # 1 — присылать администраторам ошибки сервера в Telegram
 
     @property
     def escrow_enabled(self) -> bool:
@@ -77,6 +82,10 @@ class Settings:
         return_url = os.getenv("PAYMENT_RETURN_URL", "").strip()
         if return_url:
             rules["payment_return_url"] = return_url
+        for name in ("privacy_url", "terms_url", "support_contact"):
+            value = os.getenv(name.upper(), "").strip()
+            if value:
+                rules[name] = value
         return cls(
             bot_token=token,
             payment_provider=provider,

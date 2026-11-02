@@ -1,0 +1,44 @@
+# HTTPS-сертификат Caddy получает и продлевает сам (Let's Encrypt).
+# Нужно: A-запись API_DOMAIN → IP сервера, открытые порты 80 и 443.
+{
+	email {$ACME_EMAIL}
+}
+
+{$API_DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		X-Frame-Options "DENY"
+		-Server
+	}
+
+	# REST API приложений и вебхук платёжного партнёра
+	handle /api/* {
+		request_body {
+			max_size 1MB
+		}
+		reverse_proxy bot:8080
+	}
+
+	# Политика, соглашение, удаление аккаунта — ссылки для App Store, Google Play и RuStore
+	handle_path /legal/* {
+		root * /srv/legal
+		try_files {path} {path}.html
+		file_server
+	}
+
+	# Сюда ЮKassa возвращает пользователя после оплаты (PAYMENT_RETURN_URL)
+	handle /payment/done {
+		root * /srv
+		rewrite * /payment/done.html
+		file_server
+	}
+
+	handle {
+		root * /srv
+		file_server
+	}
+}

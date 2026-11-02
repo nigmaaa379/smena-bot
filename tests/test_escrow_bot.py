@@ -5,8 +5,12 @@ import pytest
 
 from smena_bot.bot.scheduler import Scheduler
 from tests.conftest import NOW
-from tests.escrow_helpers import ADMIN, funded_shift, provider, services, settings  # noqa: F401
+from tests.escrow_helpers import funded_shift
+from tests import escrow_helpers
 from tests.factories import SIMF, make_employer, make_shift, make_worker
+
+# фикстуры безопасной сделки (FakeProvider) вместо общих из conftest
+provider, services, settings = escrow_helpers.provider, escrow_helpers.services, escrow_helpers.settings
 
 WORKER, EMPLOYER = 100, 200
 START = NOW + timedelta(days=1)
