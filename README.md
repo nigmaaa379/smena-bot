@@ -238,6 +238,23 @@ bik, bank_name, account, corr_account, doc_email}}`; ошибки — `details[]
   свой шрифт — `PDF_FONT`/`PDF_FONT_BOLD`. Реквизиты владельца сервиса для оферты и договоров —
   `OPERATOR_NAME`, `OPERATOR_INN`, `OPERATOR_OGRN`, `OPERATOR_ADDRESS`.
 
+## Пуш-уведомления и поддержка
+
+* **Устройства** — `POST /api/v1/devices {"platform": "ios|android", "token": "...", "environment": "sandbox|production"}`
+  после входа и при каждом запуске, `DELETE /api/v1/devices/{token}` при выходе. Выход из сессии и удаление
+  аккаунта забывают устройства. Не больше 10 устройств на аккаунт; токен, который APNs/FCM назвали
+  недействительным, удаляется сам.
+* **Что приходит пушем** — всё, что бот присылает в Telegram (запись, отмена, напоминания, оплата, документы,
+  ответы поддержки). Аккаунт без Telegram получает только пуши. Первая строка сообщения — заголовок.
+* **APNs** — токен-авторизация (ES256) по ключу `.p8`: `APNS_KEY_PATH`, `APNS_KEY_ID`, `APNS_TEAM_ID`,
+  `APNS_TOPIC` (bundle id). Окружение sandbox/production — по полю устройства.
+* **FCM** — HTTP v1 по сервисному аккаунту: `FCM_SERVICE_ACCOUNT_PATH`. Без ключей платформа выключена,
+  `GET /api/v1/meta` → `push: {ios, android}` показывает, что включено.
+* **Поддержка** — `GET/POST /api/v1/support/tickets` (темы — `meta.support.topics`), переписка —
+  `GET /api/v1/support/tickets/{id}`, `POST .../messages`, `POST .../close`. Не больше 5 открытых обращений.
+  Админы получают обращение в Telegram и отвечают **реплаем** на сообщение «🆘 Обращение №N» или в админке
+  (`/api/v1/admin/support`). Непрочитанные ответы — `support_unread` в `GET /api/v1/me`.
+
 ## Тесты
 
 ```bash

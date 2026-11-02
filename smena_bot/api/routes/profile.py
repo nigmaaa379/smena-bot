@@ -34,6 +34,7 @@ async def _me(request: web.Request) -> dict:
     # Оферта: приложение показывает экран принятия, если accepted = false.
     data["offer"] = await documents.offer_status(user_id) if user else None
     data["documents_awaiting"] = await documents.awaiting_count(user_id) if user else 0
+    data["support_unread"] = await c.services.support.unread_count(user_id)
     return data
 
 
@@ -225,4 +226,5 @@ async def delete_me(request: web.Request) -> web.Response:
     user = await current_user(request)
     await c.services.users.delete_account(user.id)
     await c.services.auth.revoke_all(user.id)
+    await c.services.push.forget_user(user.id)
     return no_content()

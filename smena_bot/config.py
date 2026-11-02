@@ -11,7 +11,8 @@ STRING_SETTINGS = (
     "dadata_api_key", "dadata_url", "yookassa_payout_account_id", "invoice_recipient_name",
     "invoice_recipient_inn", "invoice_recipient_kpp", "invoice_recipient_account", "invoice_recipient_bik",
     "invoice_recipient_bank", "invoice_recipient_corr", "operator_name", "operator_inn", "operator_ogrn",
-    "operator_address", "pdf_font", "pdf_font_bold",
+    "operator_address", "pdf_font", "pdf_font_bold", "apns_key_path", "apns_key_id", "apns_team_id", "apns_topic",
+    "fcm_service_account_path",
 )
 INVOICE_FIELDS = ("name", "inn", "kpp", "account", "bik", "bank", "corr")
 
@@ -114,6 +115,13 @@ class Settings:
     operator_address: str = ""
     pdf_font: str = ""               # путь к TTF с кириллицей; пусто — DejaVu/Liberation из системы
     pdf_font_bold: str = ""
+    # Push-уведомления: APNs (ключ .p8 из Apple Developer) и Firebase Cloud Messaging (сервисный аккаунт)
+    apns_key_path: str = ""          # путь к AuthKey_XXXX.p8 внутри контейнера
+    apns_key_id: str = ""
+    apns_team_id: str = ""
+    apns_topic: str = ""             # bundle id приложения, например ru.nasmenu.app
+    fcm_service_account_path: str = ""   # путь к JSON сервисного аккаунта Firebase
+    push_fake: int = 0               # 1 — фейковая отправка пушей для разработки
 
     @property
     def auth_methods(self) -> list[str]:

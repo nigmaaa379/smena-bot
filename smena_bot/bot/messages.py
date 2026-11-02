@@ -84,3 +84,26 @@ def dispute_resolved(view) -> str:
         outcome = f"исполнитель получает {fmt_money(amount)}, остаток возвращается работодателю"
     note = f"\nКомментарий: {h(d.resolution_comment)}" if d.resolution_comment else ""
     return f"⚖️ Спор по смене «{h(s.title)}» {s.starts_at:%d.%m} решён: {outcome}.{note}"
+
+
+SUPPORT_HEADER = "🆘 Обращение №"
+
+
+def support_to_admins(ticket, user, message, *, new: bool) -> str:
+    """Администраторам: новое обращение или сообщение пользователя. Номер в первой строке — по нему бот
+    понимает, к какому обращению относится ответ (reply) администратора."""
+    who = user.display_name if user else "Пользователь"
+    role = {"worker": "исполнитель", "employer": "компания"}.get(getattr(user, "role", ""), "без анкеты")
+    phone = f", {user.phone}" if user and user.phone else ""
+    head = f"{SUPPORT_HEADER}{ticket.id} · {h(ticket.topic_title)}"
+    kind = "Новое обращение" if new else "Новое сообщение в обращении"
+    return (f"{head}\n{kind}: <b>{h(ticket.subject)}</b>\n"
+            f"От: {h(who)} ({role}{h(phone)}), ID <code>{ticket.user_id}</code>\n\n"
+            f"{h(message.body)}\n\n"
+            "↩️ Ответьте на это сообщение — ответ уйдёт пользователю в приложение. "
+            "Или ответьте в приложении: «Админ → Поддержка».")
+
+
+def support_reply(ticket, message) -> str:
+    return (f"💬 Ответ поддержки по обращению №{ticket.id}\n«{h(ticket.subject)}»\n\n{h(message.body)}\n\n"
+            "Ответить можно в приложении: «Профиль → Поддержка».")
