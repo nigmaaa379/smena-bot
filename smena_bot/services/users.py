@@ -10,11 +10,12 @@ from .validation import clean_bank_name, clean_inn, clean_name, normalize_phone,
 
 
 class UserService:
-    def __init__(self, db: Database, clock: Clock, settings: Settings, accounts=None) -> None:
+    def __init__(self, db: Database, clock: Clock, settings: Settings, accounts=None, companies=None) -> None:
         self.db = db
         self.clock = clock
         self.settings = settings
         self.accounts = accounts
+        self.companies = companies
 
     async def get(self, user_id: int) -> User | None:
         row = await self.db.fetchone("SELECT * FROM users WHERE id = ? AND deleted = 0", (user_id,))
@@ -74,9 +75,14 @@ class UserService:
         return await self.require(user_id)
 
     async def register_employer(
-        self, user_id: int, *, company_name: str, contact_name: str, phone: str, city: str, inn: str
+        self, user_id: int, *, contact_name: str, phone: str, city: str, company_name: str = "", inn: str = "",
+        company=None,
     ) -> User:
+        """`company` — реквизиты, проверенные CompanyService.prepare (из приложения). Из бота приходят
+        только название и ИНН — реквизиты компания заполнит в приложении до проверки."""
         await self._ensure_new(user_id)
+        if company is not None:
+            company_name, inn = company.short_name, company.inn
         now = self.clock.now()
         await self.db.execute(
             """INSERT INTO users (id, role, full_name, phone, region, city, inn, company_name,
@@ -89,6 +95,8 @@ class UserService:
                 now.isoformat(), now.isoformat(),
             ),
         )
+        if company is not None:
+            await self.companies.save(user_id, company)
         await self._registered(user_id)
         return await self.require(user_id)
 
@@ -116,11 +124,14 @@ class UserService:
         await self.db.execute(
             """UPDATE users SET deleted = 1, blocked = 1, notify_new = 0,
                       full_name = 'Удалённый пользователь', phone = '', inn = '', payout_bank = NULL,
+                      tax_ogrnip = NULL,
                       birth_date = NULL, company_name = CASE WHEN company_name IS NULL THEN NULL
                                                          ELSE 'Удалённая компания' END
                WHERE id = ?""",
             (user_id,),
         )
+        if self.companies is not None:
+            await self.companies.anonymize(user_id)
         if self.accounts is not None:
             await self.accounts.remove_all(user_id)
 
@@ -148,6 +159,8 @@ class UserService:
         user = await self.require(user_id)
         if not user.is_employer:
             raise DomainError("Пользователь не работодатель.")
+        if self.companies is not None and await self.companies.get(user_id) is None:
+            raise ConflictError("Компания ещё не заполнила реквизиты — подтвердить её пока нельзя.")
         await self.db.execute("UPDATE users SET verified = 1 WHERE id = ?", (user_id,))
         return await self.require(user_id)
 

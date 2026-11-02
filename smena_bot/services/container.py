@@ -10,14 +10,18 @@ from .apple import AppleVerifier
 from .attendance import AttendanceService
 from .auth import AppAuthService
 from .bookings import BookingService
+from .companies import CompanyService
 from .escrow import EscrowService
+from .npd import NpdChecker, build_npd_checker
 from .payments import PaymentProvider, build_provider
 from .oauth import OAuthProvider, build_oauth_providers
 from .otp import OtpService
 from .payouts import PayoutService
 from .ratings import RatingService
+from .registry import Registry, build_registry
 from .stats import StatsService
 from .shifts import ShiftService
+from .tax import TaxService
 from .senders import Sender, build_sender
 from .users import UserService
 
@@ -42,13 +46,19 @@ class Services:
     otp: OtpService
     oauth: dict[str, OAuthProvider]
     apple: AppleVerifier
+    companies: CompanyService
+    tax: TaxService
 
     @classmethod
     def build(cls, db: Database, clock: Clock, settings: Settings,
               provider: PaymentProvider | None = None, senders: dict[str, Sender | None] | None = None,
-              oauth: dict[str, OAuthProvider] | None = None, apple: AppleVerifier | None = None) -> "Services":
+              oauth: dict[str, OAuthProvider] | None = None, apple: AppleVerifier | None = None,
+              npd: NpdChecker | None = None, registry: Registry | None = None) -> "Services":
         accounts = AccountService(db, clock)
-        users = UserService(db, clock, settings, accounts)
+        registry = registry or build_registry(settings)
+        companies = CompanyService(db, clock, registry)
+        users = UserService(db, clock, settings, accounts, companies)
+        tax = TaxService(db, clock, settings, npd or build_npd_checker(settings), registry, users)
         shifts = ShiftService(db, clock, settings, users)
         bookings = BookingService(db, clock, settings, users, shifts)
         attendance = AttendanceService(db, clock, settings, users, shifts, bookings)
@@ -65,4 +75,4 @@ class Services:
                    stats=StatsService(db, clock), auth=AppAuthService(db, clock, settings, accounts),
                    escrow=escrow, accounts=accounts, otp=OtpService(db, clock, settings, senders),
                    oauth=build_oauth_providers(settings) if oauth is None else oauth,
-                   apple=apple or AppleVerifier(settings))
+                   apple=apple or AppleVerifier(settings), companies=companies, tax=tax)

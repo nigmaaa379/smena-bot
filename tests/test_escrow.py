@@ -256,7 +256,7 @@ async def test_sync_pending_funds_or_cancels(services, provider, world, clock):
 
 
 async def test_escrow_disabled_keeps_old_flow(db, clock):
-    services = Services.build(db, clock, Settings(bot_token="42:TEST"))
+    services = Services.build(db, clock, Settings(bot_token="42:TEST", npd_check="fake"))
     assert not services.escrow.enabled
     await make_employer(services, user_id=EMPLOYER)
     await make_worker(services, user_id=WORKER)

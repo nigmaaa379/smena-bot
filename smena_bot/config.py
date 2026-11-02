@@ -7,7 +7,8 @@ from dataclasses import dataclass, field, fields
 STRING_SETTINGS = (
     "privacy_url", "terms_url", "support_contact", "smtp_host", "smtp_user", "smtp_password", "smtp_from",
     "smsru_api_id", "dev_fixed_code", "public_url", "app_redirect_url", "yandex_client_id",
-    "yandex_client_secret", "vk_client_id", "apple_audiences",
+    "yandex_client_secret", "vk_client_id", "apple_audiences", "npd_check", "npd_api_url",
+    "dadata_api_key", "dadata_url",
 )
 
 
@@ -34,6 +35,7 @@ class Settings:
     api_trust_proxy: int = 0         # 1 — брать IP клиента из X-Forwarded-For (только за своим прокси)
     api_rate_limit: int = 120        # запросов в минуту на сессию или IP
     api_login_rate_limit: int = 10   # новых входов в минуту на IP
+    api_lookup_rate_limit: int = 20  # запросов автозаполнения по ИНН/БИК в минуту на пользователя
     login_ttl_s: int = 300           # срок жизни входа через Telegram / Яндекс / VK
     access_ttl_min: int = 60         # срок жизни access-токена приложения
     session_ttl_days: int = 60       # срок жизни refresh-токена (продлевается при каждом обновлении)
@@ -63,6 +65,16 @@ class Settings:
     # Sign in with Apple (iOS): bundle id приложений через запятую — допустимые audience токена
     apple_audiences: str = ""
     apple_fake: int = 0              # 1 — фейковые токены Apple для разработки
+    # Исполнители — только самозанятые (НПД) или ИП: статус проверяется в ФНС автоматически
+    npd_check: str = "fns"           # "fns" — публичный сервис ФНС, "fake" — разработка и тесты
+    npd_api_url: str = "https://statusnpd.nalog.ru/api/v1/tracker/taxpayer_status"
+    npd_rate_per_min: int = 2        # лимит ФНС на запросы с одного IP; остальное — в фоне
+    npd_recheck_days: int = 30       # подтверждённый статус перепроверяется раз в N дней
+    npd_retry_min: int = 10          # после сбоя ФНС повторяем проверку через N минут
+    # Автозаполнение реквизитов по ИНН (ЕГРЮЛ/ЕГРИП) и банка по БИК через DaData
+    dadata_api_key: str = ""         # пусто — реквизиты вводятся вручную, проверяет администратор
+    dadata_url: str = "https://suggestions.dadata.ru/suggestions/api/4_1/rs"
+    registry_fake: int = 0           # 1 — фейковый справочник компаний для разработки
     # Безопасная сделка: работодатель заранее оплачивает смену, деньги у платёжного партнёра.
     payment_provider: str = ""       # "" — выключено (выплаты вручную), "fake" — разработка, "yookassa"
     escrow_required: int = 1         # 1 — смену видят исполнители только после оплаты
@@ -151,6 +163,8 @@ class Settings:
             raise RuntimeError("Для EMAIL_SENDER=smtp нужны SMTP_HOST и SMTP_FROM")
         if sms_sender == "smsru" and not rules.get("smsru_api_id"):
             raise RuntimeError("Для SMS_SENDER=smsru нужен SMSRU_API_ID")
+        if rules.get("npd_check", "fns") not in ("fns", "fake"):
+            raise RuntimeError("NPD_CHECK: fns или fake")
         if rules.get("dev_fixed_code") and "fake" not in (email_sender, sms_sender):
             raise RuntimeError("DEV_FIXED_CODE допустим только с фейковыми отправителями")
         return cls(

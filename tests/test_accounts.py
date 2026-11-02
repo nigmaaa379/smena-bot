@@ -147,7 +147,7 @@ async def test_codes_are_stored_hashed(api):
 
 
 async def test_methods_unavailable_without_configuration(db, clock):
-    services = Services.build(db, clock, Settings(bot_token="42:TEST"))
+    services = Services.build(db, clock, Settings(bot_token="42:TEST", npd_check="fake"))
     client = await ApiClient.start(services)
     try:
         status, body, _ = await client.post("/api/v1/auth/otp", {"channel": "email", "destination": EMAIL})
@@ -309,7 +309,7 @@ async def test_refresh_retry_within_grace_is_not_theft(api):
 
 
 async def test_short_access_token_expires_and_refresh_extends(db, clock):
-    services = Services.build(db, clock, Settings(bot_token="42:TEST", email_sender="fake"))
+    services = Services.build(db, clock, Settings(bot_token="42:TEST", npd_check="fake", email_sender="fake"))
     session = await services.auth.create_session(ACCOUNT_ID_BASE + 7, "email")
     assert session.expires_at == NOW + timedelta(minutes=60)
     clock.set(NOW + timedelta(minutes=61))

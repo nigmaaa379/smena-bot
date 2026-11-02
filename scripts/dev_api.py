@@ -20,7 +20,9 @@ from smena_bot.clock import Clock  # noqa: E402
 from smena_bot.config import Settings  # noqa: E402
 from smena_bot.db import Database  # noqa: E402
 from smena_bot.services.container import Services  # noqa: E402
+from smena_bot.services.companies import CompanyDraft  # noqa: E402
 from smena_bot.services.shifts import ShiftDraft  # noqa: E402
+from smena_bot.services.validation import with_account_key  # noqa: E402
 
 log = logging.getLogger("dev_api")
 
@@ -38,8 +40,13 @@ async def seed(services: Services) -> None:
     users = services.users
     await users.register_worker(WORKER, full_name="Иван Петров", birth_date="05.03.2001",
                                 phone="+79781234567", city="Симферополь", inn="500100732259")
-    await users.register_employer(EMPLOYER, company_name="ООО Ромашка", contact_name="Анна Смирнова",
-                                  phone="+79787654321", city="Симферополь", inn="7707083893")
+    await services.tax.check(WORKER)
+    company = await services.companies.prepare(CompanyDraft.from_mapping({
+        "inn": "7707083893", "signatory_name": "Анна Смирнова", "signatory_position": "Генеральный директор",
+        "signatory_basis": "charter", "bik": "044525225",
+        "account": with_account_key("044525225", "40702810000000012345"), "doc_email": "docs@romashka.ru"}))
+    await users.register_employer(EMPLOYER, contact_name="Анна Смирнова", phone="+79787654321",
+                                  city="Симферополь", company=company)
     await users.verify_employer(EMPLOYER)
     await users.set_payout_bank(WORKER, "Сбербанк")
     base = services.clock.now().replace(minute=0, second=0) + timedelta(hours=1)
@@ -79,7 +86,7 @@ async def main() -> None:
     settings = Settings(bot_token="dev", db_path=args.db, admin_ids=frozenset({ADMIN}), api_rate_limit=10_000,
                         api_login_rate_limit=1_000, payment_provider="" if args.no_escrow else "fake",
                         email_sender="fake", sms_sender="fake", dev_fixed_code=args.code, otp_resend_s=5,
-                        oauth_fake=1, apple_fake=1,
+                        oauth_fake=1, apple_fake=1, npd_check="fake", registry_fake=1,
                         public_url=args.public_url or f"http://localhost:{args.port}")
     db = Database(args.db)
     await db.connect()

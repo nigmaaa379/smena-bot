@@ -6,12 +6,14 @@ from datetime import date
 from aiohttp import web
 
 from ...regions import is_supported_city
+from ...services.companies import CompanyDraft, CompanyInvalid
+from ...services.errors import PermissionDeniedError
 from ...services.validation import clean_bank_name, clean_inn, clean_name, normalize_phone, parse_birth_date
 from ..context import ctx
 from ..guards import current_user, principal
 from ..parsing import Fields, read_json
-from ..responses import created, no_content, ok
-from ..serializers import me_json
+from ..responses import ApiError, created, no_content, ok
+from ..serializers import bank_json, company_info_json, company_json, me_json
 
 routes = web.RouteTableDef()
 
@@ -24,9 +26,10 @@ async def _me(request: web.Request) -> dict:
     accounts = c.services.accounts
     user = await c.services.users.get(user_id)
     telegram = next((i for i in await accounts.for_user(user_id) if i.provider == "telegram"), None)
+    company = await c.services.companies.get(user_id) if user and user.is_employer else None
     return me_json(user_id, user, c.services.settings, identities=await accounts.for_user(user_id),
                    telegram_id=int(telegram.subject) if telegram else None,
-                   prefill=None if user else await _prefill(c, user_id), tz=c.tz)
+                   prefill=None if user else await _prefill(c, user_id), tz=c.tz, company=company)
 
 
 async def _prefill(c, user_id: int) -> dict:
@@ -80,25 +83,111 @@ async def register(request: web.Request) -> web.Response:
     phone = fields.string("phone", max_len=20)
     fields.validate("phone", phone, normalize_phone)
     city = _city(fields)
-    inn = fields.string("inn", max_len=14)
-    fields.validate("inn", inn, lambda v: clean_inn(v, person_only=role != "employer"))
     if role == "employer":
-        company = fields.string("company_name", max_len=150)
-        fields.validate("company_name", company, lambda v: clean_name(v, field="Название компании", max_len=150))
-        contact = fields.string("contact_name", max_len=100)
+        draft = await _company(c, fields)
+        contact = fields.string("contact_name", required=False, max_len=100)
         fields.validate("contact_name", contact, lambda v: clean_name(v, field="Контактное лицо"))
         fields.check()
         user = await c.services.users.register_employer(
-            user_id, company_name=company, contact_name=contact, phone=phone, city=city, inn=inn)
+            user_id, contact_name=contact or draft.signatory_name, phone=phone, city=city, company=draft)
         c.notify(c.notifier.employer_registered(user))
     else:
+        inn = fields.string("inn", max_len=14)
+        fields.validate("inn", inn, lambda v: clean_inn(v, person_only=True))
         full_name = fields.string("full_name", max_len=100)
         fields.validate("full_name", full_name, lambda v: clean_name(v, field="ФИО"))
         birth_date = _birth_date(fields, c.services.clock.now().date())
         fields.check()
         await c.services.users.register_worker(
             user_id, full_name=full_name, birth_date=birth_date, phone=phone, city=city, inn=inn)
+        await c.services.tax.check(user_id)  # ФНС не ответила — статус «проверяем», досчитает планировщик
     return created(await _me(request))
+
+
+async def _company(c, fields: Fields, *, inn_locked: str | None = None) -> CompanyDraft | None:
+    """Реквизиты из вложенного объекта `company`; ошибки — с полями вида company.bik."""
+    raw = fields.body.get("company")
+    if not isinstance(raw, dict):
+        fields.fail("company", "Заполните реквизиты компании.")
+        return None
+    try:
+        return await c.services.companies.prepare(CompanyDraft.from_mapping(raw), inn_locked=inn_locked)
+    except CompanyInvalid as err:
+        for item in err.errors:
+            fields.fail(f"company.{item['field']}", item["message"])
+        return None
+
+
+def _require_employer(user):
+    if not user.is_employer:
+        raise PermissionDeniedError("Реквизиты компании заполняют работодатели.")
+
+
+@routes.get("/api/v1/me/company")
+async def get_company(request: web.Request) -> web.Response:
+    c = ctx(request)
+    user = await current_user(request)
+    _require_employer(user)
+    company = await c.services.companies.get(user.id)
+    if company is None:
+        raise ApiError(404, "not_found", "Реквизиты ещё не заполнены.")
+    return ok(company_json(company, c.tz))
+
+
+@routes.put("/api/v1/me/company")
+async def put_company(request: web.Request) -> web.Response:
+    """Заполнить или обновить реквизиты. ИНН после проверки администратором не меняется."""
+    c = ctx(request)
+    user = await current_user(request)
+    _require_employer(user)
+    fields = Fields({"company": await read_json(request)})
+    existing = await c.services.companies.get(user.id)
+    locked = existing.inn if existing is not None else (user.inn if user.verified else None)
+    draft = await _company(c, fields, inn_locked=locked)
+    fields.check()
+    await c.services.companies.save(user.id, draft)
+    if existing is None and not user.verified:
+        c.notify(c.notifier.employer_registered(await c.services.users.require(user.id)))
+    return ok(await _me(request))
+
+
+@routes.post("/api/v1/me/tax-check")
+async def tax_check(request: web.Request) -> web.Response:
+    """Проверить статус самозанятого снова (например, после регистрации в «Мой налог»)."""
+    c = ctx(request)
+    user = await current_user(request)
+    if not user.is_worker:
+        raise PermissionDeniedError("Статус самозанятого проверяется у исполнителей.")
+    fields = Fields(await read_json(request))
+    inn = fields.string("inn", required=False, max_len=14)
+    fields.validate("inn", inn, lambda v: clean_inn(v, person_only=True))
+    fields.check()
+    if inn:
+        user = await c.services.tax.set_inn(user.id, clean_inn(inn, person_only=True))
+    await c.services.tax.check(user.id, force=False)
+    return ok(await _me(request))
+
+
+def _lookup_allowed(request: web.Request) -> None:
+    decision = ctx(request).lookup_limiter.hit(f"u:{principal(request).user_id}")
+    if not decision.allowed:
+        raise ApiError(429, "rate_limited", "Слишком много запросов. Подождите немного.",
+                       headers={"Retry-After": str(decision.reset_s)})
+
+
+@routes.get("/api/v1/lookup/company")
+async def lookup_company(request: web.Request) -> web.Response:
+    """Автозаполнение реквизитов по ИНН из ЕГРЮЛ/ЕГРИП."""
+    _lookup_allowed(request)
+    info = await ctx(request).services.companies.lookup_company(request.query.get("inn", "")[:14])
+    return ok(company_info_json(info))
+
+
+@routes.get("/api/v1/lookup/bank")
+async def lookup_bank(request: web.Request) -> web.Response:
+    _lookup_allowed(request)
+    bank = await ctx(request).services.companies.lookup_bank(request.query.get("bik", "")[:12])
+    return ok(bank_json(bank))
 
 
 @routes.patch("/api/v1/me")

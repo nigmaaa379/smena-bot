@@ -32,7 +32,8 @@ class Scheduler:
         report: dict[str, int] = {}
         jobs = (("reminders", self._reminders), ("no_shows", self._no_shows),
                 ("auto_confirmed", self._auto_confirm), ("closed", self._close),
-                ("funded", self._funding), ("paid_out", self._payouts), ("settled", self._settle))
+                ("funded", self._funding), ("paid_out", self._payouts), ("settled", self._settle),
+                ("tax_checked", self._tax_checks))
         for name, job in jobs:
             try:
                 report[name] = await job()
@@ -143,3 +144,15 @@ class Scheduler:
                                 f"↩️ По смене «{h(shift.title)}» {shift.starts_at:%d.%m} возвращён остаток оплаты: "
                                 f"{fmt_money(deposit.refunded_amount)}. Деньги поступят на карту в течение нескольких дней.")
         return len(deposits)
+
+    async def _tax_checks(self) -> int:
+        """Статус самозанятого: новые, после сбоя ФНС и ежемесячная перепроверка — в пределах лимита ФНС."""
+        from ..services.accounts import is_telegram_born
+        from .texts import tax_text
+
+        changed = await self.services.tax.process_due()
+        for user, _before in changed:
+            if is_telegram_born(user.id) and user.tax_status in ("confirmed", "not_registered"):
+                await safe_send(self.bot, user.id, tax_text(user))
+                await self._pause()
+        return len(changed)

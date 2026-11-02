@@ -23,7 +23,75 @@ def mask_inn(inn: str) -> str:
     return "•" * max(len(inn) - 4, 0) + inn[-4:] if inn else ""
 
 
-def profile_json(user, settings) -> dict:
+def tax_json(user, tz=None) -> dict:
+    """Налоговый статус исполнителя: можно ли брать смены и что делать, если нельзя."""
+    from ..services.npd import MY_TAX_URL
+    from ..services.tax import FORM_TITLES, status_message
+
+    return {
+        "status": user.tax_status,
+        "form": user.tax_form,
+        "form_title": FORM_TITLES.get(user.tax_form) if user.tax_form else None,
+        "ogrnip": user.tax_ogrnip,
+        "checked_at": iso(user.tax_checked_at, tz) if tz else None,
+        "can_book": user.can_book,
+        "message": status_message(user),
+        "my_tax_url": MY_TAX_URL,
+    }
+
+
+def company_json(company, tz=None) -> dict:
+    from ..services.companies import LEGAL_FORMS, SIGNATORY_BASES
+
+    return {
+        "legal_form": company.legal_form,
+        "legal_form_title": LEGAL_FORMS.get(company.legal_form, company.legal_form),
+        "inn": company.inn,
+        "kpp": company.kpp,
+        "ogrn": company.ogrn,
+        "full_name": company.full_name,
+        "short_name": company.short_name,
+        "legal_address": company.legal_address,
+        "source": company.source,
+        "registry_status": company.registry_status,
+        "signatory_name": company.signatory_name,
+        "signatory_position": company.signatory_position,
+        "signatory_basis": company.signatory_basis,
+        "signatory_basis_title": SIGNATORY_BASES.get(company.signatory_basis, company.signatory_basis),
+        "signatory_doc": company.signatory_doc,
+        "bik": company.bik,
+        "bank_name": company.bank_name,
+        "account": company.account,
+        "corr_account": company.corr_account,
+        "doc_email": company.doc_email,
+        "checked_at": iso(company.checked_at, tz) if tz else None,
+        "updated_at": iso(company.updated_at, tz) if tz else None,
+    }
+
+
+def company_info_json(info) -> dict:
+    """Сведения ЕГРЮЛ/ЕГРИП для автозаполнения формы."""
+    return {
+        "legal_form": info.legal_form,
+        "inn": info.inn,
+        "kpp": info.kpp,
+        "ogrn": info.ogrn,
+        "full_name": info.full_name,
+        "short_name": info.short_name,
+        "legal_address": info.legal_address,
+        "status": info.status,
+        "status_title": info.status_title,
+        "active": info.active,
+        "manager_name": info.manager_name,
+        "manager_post": info.manager_post,
+    }
+
+
+def bank_json(bank) -> dict:
+    return {"bik": bank.bik, "name": bank.name, "corr_account": bank.corr_account}
+
+
+def profile_json(user, settings, *, company=None, tz=None) -> dict:
     return {
         "role": user.role,
         "full_name": user.full_name,
@@ -42,6 +110,8 @@ def profile_json(user, settings) -> dict:
         "rating": user.rating,
         "rating_count": user.rating_count,
         "payout_bank": user.payout_bank,
+        "tax": tax_json(user, tz) if user.is_worker else None,
+        "company": company_json(company, tz) if company is not None else None,
     }
 
 
@@ -68,13 +138,13 @@ def _identity_display(identity) -> str:
 
 
 def me_json(user_id: int, user, settings, *, identities=(), telegram_id: int | None = None,
-            prefill: dict | None = None, tz=None) -> dict:
+            prefill: dict | None = None, tz=None, company=None) -> dict:
     return {
         "user_id": user_id,
         "telegram_id": telegram_id,
         "is_admin": user_id in settings.admin_ids,
         "registered": user is not None,
-        "profile": profile_json(user, settings) if user else None,
+        "profile": profile_json(user, settings, company=company, tz=tz) if user else None,
         "identities": [identity_json(i, tz) for i in identities],
         "prefill": None if user else (prefill or {}),
     }
@@ -184,9 +254,11 @@ def earnings_json(earnings, user, tz: ZoneInfo, *, guaranteed: int = 0) -> dict:
     }
 
 
-def admin_user_json(user) -> dict:
+def admin_user_json(user, company=None, tz=None) -> dict:
     """Карточка для администратора: полные реквизиты нужны для проверки компании и выплат."""
     return {
+        "tax": tax_json(user, tz) if user.is_worker else None,
+        "company": company_json(company, tz) if company is not None else None,
         "id": user.id,
         "role": user.role,
         "full_name": user.full_name,

@@ -24,12 +24,14 @@ class ApiContext:
     bot_username: str = ""
     limiter: RateLimiter | None = None
     login_limiter: RateLimiter | None = None
+    lookup_limiter: RateLimiter | None = None   # автозаполнение по ИНН/БИК — платный справочник
     _background: set[asyncio.Task] = field(default_factory=set)
 
     def __post_init__(self) -> None:
         settings = self.services.settings
         self.limiter = self.limiter or RateLimiter(settings.api_rate_limit)
         self.login_limiter = self.login_limiter or RateLimiter(settings.api_login_rate_limit)
+        self.lookup_limiter = self.lookup_limiter or RateLimiter(settings.api_lookup_rate_limit)
         self.tz = ZoneInfo(settings.timezone)
 
     def notify(self, coro: Awaitable[None]) -> None:

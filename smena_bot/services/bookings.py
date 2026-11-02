@@ -9,6 +9,7 @@ from ..db import Database
 from ..models import Booking, Shift, User
 from .errors import ConflictError, DomainError, NotFoundError, PermissionDeniedError
 from .shifts import ShiftService
+from .tax import require_can_book
 from .users import UserService
 
 ACTIVE = ("booked", "checked_in", "checked_out")           # запись «в работе»
@@ -78,6 +79,7 @@ class BookingService:
             raise PermissionDeniedError("Записываться на смены могут только исполнители.")
         if worker.blocked:
             raise PermissionDeniedError("🚫 Аккаунт заблокирован за отмены или невыходы. Напишите в поддержку.")
+        require_can_book(worker)
         shift = await self.shifts.require(shift_id)
         now = self.clock.now()
         if shift.status != "open":

@@ -6,7 +6,10 @@ from aiohttp import web
 from ...categories import CATEGORIES, plain_title
 from ...regions import CITY_COORDS, MAX_DISTANCE_FROM_CITY_KM, REGIONS
 from ...services import bookings, shifts
+from ...services.companies import BASES_BY_FORM, LEGAL_FORMS, SIGNATORY_BASES
+from ...services.npd import MY_TAX_URL
 from ...services.otp import CODE_LENGTH
+from ...services.tax import FORM_TITLES, HOW_TO_REGISTER
 from ...services.escrow import EMPLOYER_REASONS, MAX_COMMENT, MIN_COMMENT, WORKER_REASONS
 from ..context import ctx
 from ..responses import ok
@@ -15,6 +18,7 @@ routes = web.RouteTableDef()
 
 CONSENT_TEXT = (
     "Для работы сервиса мы обрабатываем ваши ФИО, дату рождения, телефон, ИНН, город "
+    "(ИНН — в том числе для проверки статуса самозанятого или ИП в ФНС) "
     "и геопозицию во время отметки на смене (152-ФЗ «О персональных данных»). "
     "Данные используются только для подбора смен, расчётов и связи с вами и не передаются "
     "третьим лицам, кроме работодателя смены, на которую вы записались, и платёжного партнёра (банка), "
@@ -23,7 +27,7 @@ CONSENT_TEXT = (
 )
 
 
-def meta_payload(settings, tz_name: str, bot_username: str) -> dict:
+def meta_payload(settings, tz_name: str, bot_username: str, *, lookup_enabled: bool = False) -> dict:
     return {
         "regions": [
             {"name": region, "cities": [
@@ -68,6 +72,20 @@ def meta_payload(settings, tz_name: str, bot_username: str) -> dict:
             "otp_length": CODE_LENGTH,
             "otp_resend_s": settings.otp_resend_s,
         },
+        "tax": {
+            # Исполнители — только самозанятые или ИП: статус проверяется в ФНС автоматически
+            "forms": [{"code": k, "title": v} for k, v in FORM_TITLES.items()],
+            "my_tax_url": MY_TAX_URL,
+            "how_to_register": HOW_TO_REGISTER,
+        },
+        "company": {
+            "lookup_enabled": lookup_enabled,  # автозаполнение по ИНН и БИК
+            "legal_forms": [{"code": k, "title": v} for k, v in LEGAL_FORMS.items()],
+            "signatory_bases": [
+                {"code": k, "title": v, "forms": [f for f, bases in BASES_BY_FORM.items() if k in bases]}
+                for k, v in SIGNATORY_BASES.items()
+            ],
+        },
         "consent_text": CONSENT_TEXT,
         "legal": {
             "privacy_url": settings.privacy_url,
@@ -88,4 +106,5 @@ async def health(request: web.Request) -> web.Response:
 @routes.get("/api/v1/meta")
 async def meta(request: web.Request) -> web.Response:
     c = ctx(request)
-    return ok(meta_payload(c.services.settings, c.services.settings.timezone, c.bot_username))
+    return ok(meta_payload(c.services.settings, c.services.settings.timezone, c.bot_username,
+                           lookup_enabled=c.services.companies.lookup_enabled))

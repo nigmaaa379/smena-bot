@@ -29,13 +29,31 @@ def is_admin(services: Services, user_id: int) -> bool:
     return user_id in services.settings.admin_ids
 
 
-def employer_card(user: User) -> str:
-    return (
+def employer_card(user: User, company=None) -> str:
+    text = (
         f"🏢 <b>{h(user.company_name or '')}</b>\n"
         f"ИНН: <code>{user.inn}</code>\n"
         f"Контакт: {h(user.full_name)}, {user.phone}\n"
         f"Город: {user.city} ({user.region})\n"
         f"ID: <code>{user.id}</code>"
+    )
+    if company is None:
+        return text + "\n\n⚠️ Реквизиты не заполнены — подтвердить пока нельзя."
+    from ...services.companies import SIGNATORY_BASES
+
+    source = "✅ сверено с ЕГРЮЛ/ЕГРИП" if company.source == "registry" else "✍️ введено вручную — сверьте"
+    kpp = f", КПП {company.kpp}" if company.kpp else ""
+    doc = f" № {h(company.signatory_doc)}" if company.signatory_doc else ""
+    return text + (
+        f"\n\n<b>{h(company.full_name)}</b>\n"
+        f"ОГРН{'ИП' if company.legal_form == 'ip' else ''} {company.ogrn}{kpp}\n"
+        f"Адрес: {h(company.legal_address or '—')}\n"
+        f"Подписант: {h(company.signatory_name)}, {h(company.signatory_position)} "
+        f"({SIGNATORY_BASES.get(company.signatory_basis, '')}{doc})\n"
+        f"Банк: {h(company.bank_name)}, БИК {company.bik}\n"
+        f"Р/с {company.account}, к/с {company.corr_account}\n"
+        f"Документы: {h(company.doc_email)}\n"
+        f"Данные: {source}"
     )
 
 
@@ -73,8 +91,9 @@ async def safe_send(bot: Bot, chat_id: int, text: str, **kwargs) -> bool:
 
 
 async def notify_admins_new_employer(bot: Bot, services: Services, user: User) -> None:
+    company = await services.companies.get(user.id)
     for admin_id in services.settings.admin_ids:
-        await safe_send(bot, admin_id, "🆕 Новая компания на проверку\n\n" + employer_card(user),
+        await safe_send(bot, admin_id, "🆕 Новая компания на проверку\n\n" + employer_card(user, company),
                         reply_markup=verify_kb(user.id))
 
 
@@ -94,7 +113,7 @@ async def admin_decision(call: CallbackQuery, callback_data: AdminCb, services: 
     except DomainError as err:
         await call.answer(err.message, show_alert=True)
         return
-    await call.message.edit_text(employer_card(user) + f"\n\n{verdict}")
+    await call.message.edit_text(employer_card(user, await services.companies.get(user.id)) + f"\n\n{verdict}")
     await call.answer()
 
 
@@ -106,7 +125,8 @@ async def pending_employers(message: Message, services: Services) -> None:
         await message.answer("Заявок на проверку нет.")
         return
     for user in employers:
-        await message.answer(employer_card(user), reply_markup=verify_kb(user.id))
+        await message.answer(employer_card(user, await services.companies.get(user.id)),
+                             reply_markup=verify_kb(user.id))
 
 
 async def block_user(message: Message, command: CommandObject, services: Services) -> None:
