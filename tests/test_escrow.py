@@ -123,6 +123,7 @@ async def test_confirm_releases_and_pays_out(services, provider, world, clock):
 
 async def test_payout_needs_bank_and_retries(services, provider, world, clock):
     await services.db.execute("UPDATE users SET payout_bank = NULL WHERE id = ?", (WORKER,))
+    await services.db.execute("UPDATE payment_methods SET status = 'removed' WHERE user_id = ?", (WORKER,))
     _, booking = await worked(services, clock, provider)
     await services.attendance.confirm(EMPLOYER, booking.id)
     assert await services.escrow.execute_payouts() == []
