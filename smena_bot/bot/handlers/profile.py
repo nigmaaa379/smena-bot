@@ -11,7 +11,7 @@ from ...models import User
 from ...services.container import Services
 from ...services.errors import DomainError
 from .. import keyboards as kb
-from ..texts import fmt_money, h, profile_text
+from ..texts import fmt_money, h, profile_text, tax_text
 
 HISTORY_LIMIT = 10
 HISTORY_STATUS = {
@@ -65,6 +65,16 @@ async def show_profile(message: Message, services: Services) -> None:
         await message.answer("Сначала зарегистрируйтесь: /start")
         return
     await message.answer(profile_text(user), reply_markup=profile_kb(user))
+
+
+async def tax_status(message: Message, services: Services) -> None:
+    """/tax — проверить статус самозанятого снова (например, после регистрации в «Мой налог»)."""
+    user = await services.users.get(message.from_user.id)
+    if user is None or not user.is_worker:
+        await message.answer("Статус самозанятого проверяется у исполнителей. Сначала зарегистрируйтесь: /start")
+        return
+    user = await services.tax.check(user.id, force=False)
+    await message.answer(tax_text(user))
 
 
 async def profile_action(call: CallbackQuery, callback_data: ProfileCb, services: Services) -> None:
@@ -148,6 +158,7 @@ def create_router() -> Router:
     router = Router(name="profile")
     router.message.register(show_profile, F.text == kb.BTN_PROFILE)
     router.message.register(ask_delete, Command("delete_me"))
+    router.message.register(tax_status, Command("tax"))
     router.callback_query.register(profile_action, ProfileCb.filter())
     router.callback_query.register(profile_region, kb.RegionCb.filter(F.scope == "prof"))
     router.callback_query.register(profile_city, kb.CityCb.filter(F.scope == "prof"))

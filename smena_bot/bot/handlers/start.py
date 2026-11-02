@@ -16,7 +16,7 @@ from ...services.errors import DomainError
 from ...services.validation import clean_inn, clean_name, normalize_phone, parse_birth_date
 from .. import keyboards as kb
 from ..states import EmployerReg, WorkerReg
-from ..texts import CONSENT, HELP, WELCOME
+from ..texts import CONSENT, HELP, WELCOME, tax_text
 from .admin import notify_admins_new_employer
 
 log = logging.getLogger(__name__)
@@ -172,8 +172,9 @@ async def reg_city(call: CallbackQuery, callback_data: kb.CityCb, state: FSMCont
     if await state.get_state() == WorkerReg.city.state:
         await state.set_state(WorkerReg.inn)
         await call.message.answer(
-            "Укажите ИНН (12 цифр). Выплаты идут самозанятым — оформить статус можно "
-            "за 5 минут в приложении «Мой налог»."
+            "Укажите ИНН (12 цифр). Брать смены могут только самозанятые или ИП — статус мы "
+            "проверим в ФНС автоматически. Оформить самозанятость можно за 5–10 минут "
+            "в приложении «Мой налог»."
         )
     else:
         await _finish_employer(call, state, services)
@@ -192,11 +193,13 @@ async def worker_inn(message: Message, state: FSMContext, services: Services) ->
         return
     await state.clear()
     log.info("worker registered id=%s city=%s", user.id, user.city)
+    user = await services.tax.check(user.id)
     await message.answer(
         f"🎉 Готово, {h(user.full_name)}! Вы зарегистрированы в городе {user.city}.\n"
         "Нажмите «🔍 Найти смену», чтобы посмотреть свободные смены.",
         reply_markup=kb.worker_menu(),
     )
+    await message.answer(tax_text(user))
 
 
 # --- Работодатель ------------------------------------------------------------
@@ -247,7 +250,9 @@ async def _finish_employer(call: CallbackQuery, state: FSMContext, services: Ser
     await state.clear()
     log.info("employer registered id=%s", user.id)
     await call.message.answer(
-        "✅ Заявка отправлена. Мы проверим компанию и сообщим о результате — обычно в течение дня.",
+        "✅ Заявка отправлена. Чтобы пройти проверку, заполните реквизиты компании "
+        "(подписант, банковский счёт, почта для документов) в приложении «НаСмену» — "
+        "войдите через Telegram. После проверки сообщим о результате — обычно в течение дня.",
         reply_markup=kb.employer_menu(),
     )
     await notify_admins_new_employer(call.bot, services, user)
