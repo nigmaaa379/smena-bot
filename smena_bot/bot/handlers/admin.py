@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Awaitable, Callable
 from html import escape as h
 
 from aiogram import Bot, Router
@@ -12,6 +13,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from .. import messages
 from ...models import User
+from ...services.accounts import ACCOUNT_ID_BASE
 from ...services.container import Services
 from ...services.errors import DomainError
 
@@ -44,8 +46,24 @@ def verify_kb(user_id: int) -> InlineKeyboardMarkup:
     ]])
 
 
+ChatResolver = Callable[[int], Awaitable[int | None]]
+_chat_resolver: ChatResolver | None = None
+
+
+def set_chat_resolver(resolver: ChatResolver | None) -> None:
+    """Аккаунты, созданные не в Telegram, получают сообщения в привязанный Telegram (если он есть)."""
+    global _chat_resolver
+    _chat_resolver = resolver
+
+
 async def safe_send(bot: Bot, chat_id: int, text: str, **kwargs) -> bool:
-    """Отправка уведомления, которая не роняет обработку, если пользователь заблокировал бота."""
+    """Отправка уведомления, которая не роняет обработку, если пользователь заблокировал бота.
+
+    `chat_id` — id аккаунта: для аккаунтов из Telegram он и есть чат, для остальных — ищем привязку."""
+    if chat_id >= ACCOUNT_ID_BASE:
+        chat_id = await _chat_resolver(chat_id) if _chat_resolver else None
+        if chat_id is None:
+            return False
     try:
         await bot.send_message(chat_id, text, **kwargs)
         return True

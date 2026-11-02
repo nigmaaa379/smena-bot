@@ -20,8 +20,25 @@ ROLES = ("worker", "employer")
 
 async def _me(request: web.Request) -> dict:
     c = ctx(request)
-    telegram_id = principal(request).telegram_id
-    return me_json(telegram_id, await c.services.users.get(telegram_id), c.services.settings)
+    user_id = principal(request).user_id
+    accounts = c.services.accounts
+    user = await c.services.users.get(user_id)
+    telegram = next((i for i in await accounts.for_user(user_id) if i.provider == "telegram"), None)
+    return me_json(user_id, user, c.services.settings, identities=await accounts.for_user(user_id),
+                   telegram_id=int(telegram.subject) if telegram else None,
+                   prefill=None if user else await _prefill(c, user_id), tz=c.tz)
+
+
+async def _prefill(c, user_id: int) -> dict:
+    """Что уже известно от способов входа: анкета откроется заполненной."""
+    data = await c.services.accounts.prefill(user_id)
+    birth = data.get("birth_date", "")
+    try:
+        date.fromisoformat(birth)
+    except ValueError:
+        birth = ""
+    return {"full_name": data.get("full_name", ""), "phone": data.get("phone", ""),
+            "email": data.get("email", ""), "birth_date": birth}
 
 
 @routes.get("/api/v1/me")
@@ -53,7 +70,7 @@ def _city(fields: Fields, name: str = "city") -> str:
 @routes.post("/api/v1/me/registration")
 async def register(request: web.Request) -> web.Response:
     c = ctx(request)
-    telegram_id = principal(request).telegram_id
+    user_id = principal(request).user_id
     fields = Fields(await read_json(request))
     role = fields.string("role", max_len=10)
     if role and role not in ROLES:
@@ -72,7 +89,7 @@ async def register(request: web.Request) -> web.Response:
         fields.validate("contact_name", contact, lambda v: clean_name(v, field="Контактное лицо"))
         fields.check()
         user = await c.services.users.register_employer(
-            telegram_id, company_name=company, contact_name=contact, phone=phone, city=city, inn=inn)
+            user_id, company_name=company, contact_name=contact, phone=phone, city=city, inn=inn)
         c.notify(c.notifier.employer_registered(user))
     else:
         full_name = fields.string("full_name", max_len=100)
@@ -80,7 +97,7 @@ async def register(request: web.Request) -> web.Response:
         birth_date = _birth_date(fields, c.services.clock.now().date())
         fields.check()
         await c.services.users.register_worker(
-            telegram_id, full_name=full_name, birth_date=birth_date, phone=phone, city=city, inn=inn)
+            user_id, full_name=full_name, birth_date=birth_date, phone=phone, city=city, inn=inn)
     return created(await _me(request))
 
 

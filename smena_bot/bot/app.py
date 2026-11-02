@@ -31,6 +31,7 @@ async def on_error(event: ErrorEvent) -> bool:
 
 def build_dispatcher(services: Services, *, throttle_limit: int = 20, throttle_window_s: float = 10.0) -> Dispatcher:
     dp = Dispatcher(storage=MemoryStorage(), services=services)
+    admin.set_chat_resolver(services.accounts.telegram_chat)
     throttling = ThrottlingMiddleware(throttle_limit, throttle_window_s, exempt=services.settings.admin_ids)
     dp.message.outer_middleware(throttling)
     dp.callback_query.outer_middleware(throttling)

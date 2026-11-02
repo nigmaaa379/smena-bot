@@ -6,6 +6,7 @@ from aiohttp import web
 from ...categories import CATEGORIES, plain_title
 from ...regions import CITY_COORDS, MAX_DISTANCE_FROM_CITY_KM, REGIONS
 from ...services import bookings, shifts
+from ...services.otp import CODE_LENGTH
 from ...services.escrow import EMPLOYER_REASONS, MAX_COMMENT, MIN_COMMENT, WORKER_REASONS
 from ..context import ctx
 from ..responses import ok
@@ -61,6 +62,11 @@ def meta_payload(settings, tz_name: str, bot_username: str) -> dict:
         "dispute_reasons": {
             "worker": [{"code": k, "title": v} for k, v in WORKER_REASONS.items()],
             "employer": [{"code": k, "title": v} for k, v in EMPLOYER_REASONS.items()],
+        },
+        "auth": {
+            "methods": (["telegram"] if bot_username else []) + settings.auth_methods,
+            "otp_length": CODE_LENGTH,
+            "otp_resend_s": settings.otp_resend_s,
         },
         "consent_text": CONSENT_TEXT,
         "legal": {

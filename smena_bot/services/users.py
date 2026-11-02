@@ -10,10 +10,11 @@ from .validation import clean_bank_name, clean_inn, clean_name, normalize_phone,
 
 
 class UserService:
-    def __init__(self, db: Database, clock: Clock, settings: Settings) -> None:
+    def __init__(self, db: Database, clock: Clock, settings: Settings, accounts=None) -> None:
         self.db = db
         self.clock = clock
         self.settings = settings
+        self.accounts = accounts
 
     async def get(self, user_id: int) -> User | None:
         row = await self.db.fetchone("SELECT * FROM users WHERE id = ? AND deleted = 0", (user_id,))
@@ -34,6 +35,8 @@ class UserService:
     async def _ensure_new(self, user_id: int) -> None:
         if await self.get(user_id) is not None:
             raise ConflictError("Вы уже зарегистрированы.")
+        if self.accounts is not None:
+            await self.accounts.check_can_register(user_id)
         # Если пользователь ранее удалил аккаунт — освобождаем id под новую регистрацию,
         # сохраняя обезличенную историю смен под служебным отрицательным id.
         deleted = await self.db.fetchone("SELECT id FROM users WHERE id = ? AND deleted = 1", (user_id,))
@@ -67,6 +70,7 @@ class UserService:
                 born.isoformat(), now.isoformat(), now.isoformat(),
             ),
         )
+        await self._registered(user_id)
         return await self.require(user_id)
 
     async def register_employer(
@@ -85,7 +89,12 @@ class UserService:
                 now.isoformat(), now.isoformat(),
             ),
         )
+        await self._registered(user_id)
         return await self.require(user_id)
+
+    async def _registered(self, user_id: int) -> None:
+        if self.accounts is not None:
+            await self.accounts.ensure_telegram(user_id)
 
     async def delete_account(self, user_id: int) -> None:
         """Отзыв согласия на обработку ПДн: обезличиваем данные, историю смен сохраняем."""
@@ -112,6 +121,8 @@ class UserService:
                WHERE id = ?""",
             (user_id,),
         )
+        if self.accounts is not None:
+            await self.accounts.remove_all(user_id)
 
     async def set_city(self, user_id: int, city: str) -> User:
         await self.db.execute(

@@ -5,15 +5,20 @@ from dataclasses import dataclass
 from ..clock import Clock
 from ..config import Settings
 from ..db import Database
+from .accounts import AccountService
+from .apple import AppleVerifier
 from .attendance import AttendanceService
 from .auth import AppAuthService
 from .bookings import BookingService
 from .escrow import EscrowService
 from .payments import PaymentProvider, build_provider
+from .oauth import OAuthProvider, build_oauth_providers
+from .otp import OtpService
 from .payouts import PayoutService
 from .ratings import RatingService
 from .stats import StatsService
 from .shifts import ShiftService
+from .senders import Sender, build_sender
 from .users import UserService
 
 
@@ -33,11 +38,17 @@ class Services:
     stats: StatsService
     auth: AppAuthService
     escrow: EscrowService
+    accounts: AccountService
+    otp: OtpService
+    oauth: dict[str, OAuthProvider]
+    apple: AppleVerifier
 
     @classmethod
     def build(cls, db: Database, clock: Clock, settings: Settings,
-              provider: PaymentProvider | None = None) -> "Services":
-        users = UserService(db, clock, settings)
+              provider: PaymentProvider | None = None, senders: dict[str, Sender | None] | None = None,
+              oauth: dict[str, OAuthProvider] | None = None, apple: AppleVerifier | None = None) -> "Services":
+        accounts = AccountService(db, clock)
+        users = UserService(db, clock, settings, accounts)
         shifts = ShiftService(db, clock, settings, users)
         bookings = BookingService(db, clock, settings, users, shifts)
         attendance = AttendanceService(db, clock, settings, users, shifts, bookings)
@@ -46,6 +57,12 @@ class Services:
         if provider is None and settings.escrow_enabled:
             provider = build_provider(settings)
         escrow = EscrowService(db, clock, settings, users, shifts, bookings, provider)
+        if senders is None:
+            senders = {"email": build_sender(settings.email_sender, "email", settings),
+                       "phone": build_sender(settings.sms_sender, "phone", settings)}
         return cls(db=db, clock=clock, settings=settings, users=users, shifts=shifts,
                    bookings=bookings, attendance=attendance, payouts=payouts, ratings=ratings,
-                   stats=StatsService(db, clock), auth=AppAuthService(db, clock, settings), escrow=escrow)
+                   stats=StatsService(db, clock), auth=AppAuthService(db, clock, settings, accounts),
+                   escrow=escrow, accounts=accounts, otp=OtpService(db, clock, settings, senders),
+                   oauth=build_oauth_providers(settings) if oauth is None else oauth,
+                   apple=apple or AppleVerifier(settings))

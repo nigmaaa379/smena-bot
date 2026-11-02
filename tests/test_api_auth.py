@@ -18,9 +18,9 @@ async def test_login_approve_exchange_once(services):
     login = await services.auth.start_login()
     assert await services.auth.is_pending(login.id)
     assert await services.auth.approve(login.id, USER)
-    session = await services.auth.exchange(login.id, login.secret)
-    assert session.telegram_id == USER
-    assert (await services.auth.resolve(session.token)).telegram_id == USER
+    session = (await services.auth.exchange(login.id, login.secret)).session
+    assert session.user_id == USER
+    assert (await services.auth.resolve(session.token)).user_id == USER
     with pytest.raises(ConflictError):
         await services.auth.exchange(login.id, login.secret)
 
@@ -51,12 +51,12 @@ async def test_denied_and_expired_logins(services, clock):
 async def test_secrets_are_stored_hashed(services):
     login = await services.auth.start_login()
     await services.auth.approve(login.id, USER)
-    session = await services.auth.exchange(login.id, login.secret)
+    session = (await services.auth.exchange(login.id, login.secret)).session
     rows = [*await services.db.fetchall("SELECT * FROM app_logins"),
             *await services.db.fetchall("SELECT * FROM app_sessions")]
     dump = "\n".join(str(tuple(r)) for r in rows)
-    assert login.secret not in dump and session.token not in dump
-    assert digest(session.token) in dump
+    assert login.secret not in dump and session.token not in dump and session.refresh_token not in dump
+    assert digest(session.token) in dump and digest(session.refresh_token) in dump
 
 
 async def test_session_expiry_and_revocation(services, clock):
@@ -88,7 +88,8 @@ async def test_login_flow_over_http(api):
     await api.context.services.auth.approve(login["id"], USER)
     status, body, _ = await api.post(path, {"secret": login["secret"]})
     assert status == 201
-    assert body["data"]["token_type"] == "Bearer" and body["data"]["telegram_id"] == USER
+    assert body["data"]["token_type"] == "Bearer" and body["data"]["user_id"] == USER
+    assert body["data"]["refresh_token"] and body["data"]["method"] == "telegram"
     status, body, _ = await api.post(path, {"secret": login["secret"]})
     assert status == 409
 
@@ -156,8 +157,10 @@ async def test_bot_confirms_login(harness):
     await harness.send(USER, f"/start login_{login.id}")
     assert "Вход в приложение" in harness.last_text(USER)
     await harness.press(USER, harness.button_data(USER, "✅ Войти"))
-    session = await services.auth.exchange(login.id, login.secret)
-    assert session.telegram_id == USER
+    session = (await services.auth.exchange(login.id, login.secret)).session
+    assert session.user_id == USER
+    identity = await services.accounts.find("telegram", str(USER))
+    assert identity.user_id == USER and identity.display == f"U{USER}"
 
 
 async def test_bot_denies_login_and_reports_expired_links(harness, clock):

@@ -85,7 +85,7 @@ smena_bot/
   api/        REST API для iOS-приложения (aiohttp): middlewares, guards, parsing, serializers, routes/*
   __main__.py точка входа: polling + планировщик + API (если задан API_PORT), корректная остановка
 scripts/dev_api.py  локальный API с демо-данными для разработки приложения (не для продакшена)
-tests/        215 тестов: сервисы, сквозные сценарии бота, все эндпоинты API
+tests/        280 тестов: сервисы, сквозные сценарии бота, все эндпоинты API
 ```
 
 ## REST API для iOS-приложения
@@ -93,12 +93,30 @@ tests/        215 тестов: сервисы, сквозные сценари�
 Приложение [`smena-ios`](https://github.com/nigmaaa379/smena-ios) работает с теми же сменами, записями и выплатами,
 что и бот: аккаунт общий, уведомления второй стороне по-прежнему приходят в Telegram.
 
-**Вход** — через бота, без SMS и паролей:
-1. `POST /api/v1/auth/logins` → `id`, `secret`, `deep_link` (`t.me/<бот>?start=login_<id>`).
-2. Пользователь открывает ссылку и нажимает «✅ Войти» в боте.
-3. Приложение опрашивает `POST /api/v1/auth/logins/{id}/session` с `secret`: `202` — ждём, `201` — токен сессии.
+**Вход** — без паролей, шесть способов (какие включены — `GET /api/v1/meta` → `auth.methods`):
 
-В базе хранятся только SHA-256 секрета входа и токена; сессия живёт `SESSION_TTL_DAYS` дней, выход — `DELETE /api/v1/auth/session`.
+| Способ | Как | Настройка |
+|---|---|---|
+| Telegram | `POST /api/v1/auth/logins` → deep-link в бота → «✅ Войти» → опрос `POST /api/v1/auth/logins/{id}/session` (`202` — ждём) | бот |
+| Почта | `POST /api/v1/auth/otp` `{"channel":"email","destination"}` → код в письме → `POST /api/v1/auth/otp/{id}/session` `{"code"}` | `EMAIL_SENDER=smtp`, `SMTP_*` |
+| Телефон | то же с `"channel":"phone"`, код по SMS | `SMS_SENDER=smsru`, `SMSRU_API_ID` |
+| Яндекс ID, VK ID | `POST /api/v1/auth/oauth/{yandex\|vk}` → открыть `authorize_url` (ASWebAuthenticationSession / браузер) → провайдер возвращает на `/api/v1/auth/oauth/{provider}/callback` → сервер переводит в `nasmenu://auth?login=&code=` → `POST /api/v1/auth/logins/{id}/session` `{"secret","code"}` | `YANDEX_CLIENT_ID/SECRET`, `VK_CLIENT_ID`, `PUBLIC_URL` |
+| Apple (iOS) | Sign in with Apple → `POST /api/v1/auth/apple` `{"identity_token","nonce","full_name"}`; подпись JWT проверяется ключами Apple | `APPLE_AUDIENCES` (bundle id) |
+
+Ответ входа: `access_token` (Bearer, `ACCESS_TTL_MIN` минут), `refresh_token` (`SESSION_TTL_DAYS` дней) и `user_id`.
+`POST /api/v1/auth/refresh` `{"refresh_token"}` выдаёт новую пару; старый refresh-токен, предъявленный повторно
+позже 30 секунд, закрывает сессию (признак кражи). Выход — `DELETE /api/v1/auth/session`.
+
+**Аккаунты.** `users.id` — Telegram ID для аккаунтов из Telegram и id из `accounts` (от 2^52) для остальных;
+способы входа — таблица `identities` (провайдер + id у провайдера, уникально). К аккаунту можно привязать
+другие способы: `POST /api/v1/me/identities/telegram`, `/oauth/{provider}`, `/otp` (+ `/otp/{id}` с кодом), `/apple`;
+список — `GET /api/v1/me/identities`, отвязать — `DELETE /api/v1/me/identities/{id}` (кроме единственного и
+Telegram у аккаунтов из бота). Бот для аккаунта из приложения с привязанным Telegram присылает уведомления.
+`GET /api/v1/me` → `prefill`: ФИО, телефон, почта, дата рождения от Яндекса/VK/Apple — для анкеты.
+
+Защита: в базе только SHA-256 секретов, кодов и токенов; код — 6 цифр, 5 попыток, не чаще раза в минуту
+и 5 раз в час на адрес; OAuth — PKCE и обмен кода на сервере (секрет Яндекса не попадает в приложение),
+вход завершается только с одноразовым кодом из редиректа (защита от подмены входа).
 
 **Формат**: `{"data": ...}` (+ `meta` для списков) или `{"error": {"code", "message", "details"}}`.
 Коды: `400` запрос, `401` нет сессии, `403` нет прав / `registration_required`, `404`, `409` конфликт состояния,
@@ -108,7 +126,8 @@ tests/        215 тестов: сервисы, сквозные сценари�
 | Метод | Путь | Кто |
 |---|---|---|
 | GET | `/api/v1/health`, `/api/v1/meta` (регионы, категории, правила, текст согласия) | все |
-| POST | `/api/v1/auth/logins`, `/api/v1/auth/logins/{id}/session`; DELETE `/api/v1/auth/session` | все |
+| POST | `/api/v1/auth/logins`, `/logins/{id}/session`, `/otp`, `/otp/{id}/session`, `/oauth/{provider}`, `/apple`, `/refresh`; GET `/oauth/{provider}/callback`; DELETE `/api/v1/auth/session` | все |
+| GET, POST, DELETE | `/api/v1/me/identities`, `/me/identities/{telegram\|otp\|oauth/{provider}\|apple}`, `/me/identities/{id}` | вошедший |
 | GET, PATCH, DELETE | `/api/v1/me` · POST `/api/v1/me/registration` | вошедший |
 | GET | `/api/v1/shifts?city=&category=&limit=&offset=` · `/api/v1/shifts/{id}` | вошедший |
 | POST | `/api/v1/shifts/{id}/bookings` · GET `/api/v1/me/bookings?scope=active\|all` · GET `/api/v1/me/earnings` | исполнитель |
@@ -124,6 +143,7 @@ tests/        215 тестов: сервисы, сквозные сценари�
 
 **Локально для разработки приложения**: `python scripts/dev_api.py --port 8080 --auto-approve-as 100`
 (демо-данные, вход подтверждается автоматически от имени исполнителя 100; 200 — компания, 999 — админ).
+Почта и SMS — фейковые, код всегда `111111`; «Яндекс ID» и «VK ID» сразу возвращают тестового пользователя.
 
 ## Безопасная сделка
 

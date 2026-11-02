@@ -4,6 +4,13 @@ import os
 from dataclasses import dataclass, field, fields
 
 
+STRING_SETTINGS = (
+    "privacy_url", "terms_url", "support_contact", "smtp_host", "smtp_user", "smtp_password", "smtp_from",
+    "smsru_api_id", "dev_fixed_code", "public_url", "app_redirect_url", "yandex_client_id",
+    "yandex_client_secret", "vk_client_id", "apple_audiences",
+)
+
+
 @dataclass(frozen=True)
 class Settings:
     bot_token: str
@@ -27,8 +34,35 @@ class Settings:
     api_trust_proxy: int = 0         # 1 — брать IP клиента из X-Forwarded-For (только за своим прокси)
     api_rate_limit: int = 120        # запросов в минуту на сессию или IP
     api_login_rate_limit: int = 10   # новых входов в минуту на IP
-    login_ttl_s: int = 300           # срок жизни ссылки входа через Telegram
-    session_ttl_days: int = 30       # срок жизни сессии приложения
+    login_ttl_s: int = 300           # срок жизни входа через Telegram / Яндекс / VK
+    access_ttl_min: int = 60         # срок жизни access-токена приложения
+    session_ttl_days: int = 60       # срок жизни refresh-токена (продлевается при каждом обновлении)
+    # Вход по коду из письма или SMS
+    otp_ttl_s: int = 600             # код действует N секунд
+    otp_resend_s: int = 60           # повторная отправка не чаще раза в N секунд на адрес
+    otp_max_per_hour: int = 5        # не больше N кодов в час на адрес
+    otp_max_attempts: int = 5        # после N неверных вводов код сгорает
+    otp_daily_limit: int = 3000      # предохранитель бюджета: не больше N кодов в сутки на канал
+    email_sender: str = ""           # "" — вход по почте выключен, "fake" — разработка, "smtp"
+    smtp_host: str = ""
+    smtp_port: int = 465
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_starttls: int = 0           # 1 — STARTTLS (порт 587), 0 — SSL (порт 465)
+    sms_sender: str = ""             # "" — вход по SMS выключен, "fake" — разработка, "smsru"
+    smsru_api_id: str = ""
+    dev_fixed_code: str = ""         # только для fake-отправителей: одинаковый код для тестировщиков
+    # Вход через Яндекс ID и VK ID (OAuth 2.0 + PKCE, обмен кода — на сервере)
+    public_url: str = "https://api.nasmenu.ru"   # адрес API снаружи: из него строятся redirect_uri
+    app_redirect_url: str = "nasmenu://auth"     # куда вернуть пользователя в приложение
+    oauth_fake: int = 0              # 1 — фейковые Яндекс и VK для разработки
+    yandex_client_id: str = ""
+    yandex_client_secret: str = ""
+    vk_client_id: str = ""
+    # Sign in with Apple (iOS): bundle id приложений через запятую — допустимые audience токена
+    apple_audiences: str = ""
+    apple_fake: int = 0              # 1 — фейковые токены Apple для разработки
     # Безопасная сделка: работодатель заранее оплачивает смену, деньги у платёжного партнёра.
     payment_provider: str = ""       # "" — выключено (выплаты вручную), "fake" — разработка, "yookassa"
     escrow_required: int = 1         # 1 — смену видят исполнители только после оплаты
@@ -43,6 +77,26 @@ class Settings:
     terms_url: str = "https://api.nasmenu.ru/legal/terms"
     support_contact: str = ""        # e-mail или @username поддержки — показывается в приложениях
     error_alerts: int = 1            # 1 — присылать администраторам ошибки сервера в Telegram
+
+    @property
+    def auth_methods(self) -> list[str]:
+        """Способы входа, которые сейчас настроены (без Telegram — он зависит от бота)."""
+        methods = []
+        if self.email_sender:
+            methods.append("email")
+        if self.sms_sender:
+            methods.append("phone")
+        if self.oauth_fake or (self.yandex_client_id and self.yandex_client_secret):
+            methods.append("yandex")
+        if self.oauth_fake or self.vk_client_id:
+            methods.append("vk")
+        if self.apple_fake or self.apple_audiences:
+            methods.append("apple")
+        return methods
+
+    @property
+    def apple_audience_set(self) -> frozenset[str]:
+        return frozenset(a.strip() for a in self.apple_audiences.split(",") if a.strip())
 
     @property
     def escrow_enabled(self) -> bool:
@@ -82,10 +136,23 @@ class Settings:
         return_url = os.getenv("PAYMENT_RETURN_URL", "").strip()
         if return_url:
             rules["payment_return_url"] = return_url
-        for name in ("privacy_url", "terms_url", "support_contact"):
+        email_sender = os.getenv("EMAIL_SENDER", "").strip().lower()
+        if email_sender not in ("", "fake", "smtp"):
+            raise RuntimeError("EMAIL_SENDER: пусто, fake или smtp")
+        sms_sender = os.getenv("SMS_SENDER", "").strip().lower()
+        if sms_sender not in ("", "fake", "smsru"):
+            raise RuntimeError("SMS_SENDER: пусто, fake или smsru")
+        rules["email_sender"], rules["sms_sender"] = email_sender, sms_sender
+        for name in STRING_SETTINGS:
             value = os.getenv(name.upper(), "").strip()
             if value:
                 rules[name] = value
+        if email_sender == "smtp" and not (rules.get("smtp_host") and rules.get("smtp_from")):
+            raise RuntimeError("Для EMAIL_SENDER=smtp нужны SMTP_HOST и SMTP_FROM")
+        if sms_sender == "smsru" and not rules.get("smsru_api_id"):
+            raise RuntimeError("Для SMS_SENDER=smsru нужен SMSRU_API_ID")
+        if rules.get("dev_fixed_code") and "fake" not in (email_sender, sms_sender):
+            raise RuntimeError("DEV_FIXED_CODE допустим только с фейковыми отправителями")
         return cls(
             bot_token=token,
             payment_provider=provider,

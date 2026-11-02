@@ -45,12 +45,38 @@ def profile_json(user, settings) -> dict:
     }
 
 
-def me_json(telegram_id: int, user, settings) -> dict:
+def identity_json(identity, tz) -> dict:
+    from ..services.accounts import PROVIDER_TITLES, is_telegram_born
+
     return {
+        "id": identity.id,
+        "provider": identity.provider,
+        "title": PROVIDER_TITLES.get(identity.provider, identity.provider),
+        "display": identity.display or _identity_display(identity),
+        "created_at": iso(identity.created_at, tz),
+        "removable": not (identity.provider == "telegram" and identity.subject == str(identity.user_id)
+                          and is_telegram_born(identity.user_id)),
+    }
+
+
+def _identity_display(identity) -> str:
+    from ..services.senders import mask
+
+    if identity.provider in ("email", "phone"):
+        return mask(identity.subject) if identity.provider == "phone" else identity.subject
+    return ""
+
+
+def me_json(user_id: int, user, settings, *, identities=(), telegram_id: int | None = None,
+            prefill: dict | None = None, tz=None) -> dict:
+    return {
+        "user_id": user_id,
         "telegram_id": telegram_id,
-        "is_admin": telegram_id in settings.admin_ids,
+        "is_admin": user_id in settings.admin_ids,
         "registered": user is not None,
         "profile": profile_json(user, settings) if user else None,
+        "identities": [identity_json(i, tz) for i in identities],
+        "prefill": None if user else (prefill or {}),
     }
 
 
