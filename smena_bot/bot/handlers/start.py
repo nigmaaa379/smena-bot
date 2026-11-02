@@ -70,7 +70,8 @@ async def choose_role(call: CallbackQuery, callback_data: kb.RoleCb, state: FSMC
         return
     group = WorkerReg if callback_data.role == "worker" else EmployerReg
     await state.set_state(group.consent)
-    await call.message.edit_text(CONSENT, reply_markup=kb.consent_kb())
+    await call.message.edit_text(CONSENT.format(privacy_url=services.settings.privacy_url),
+                                  reply_markup=kb.consent_kb(), disable_web_page_preview=True)
     await call.answer()
 
 

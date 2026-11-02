@@ -47,6 +47,7 @@ Telegram-бот сменной подработки по модели Яндек
    docker compose up -d --build
    docker compose logs -f bot
    ```
+   Продакшен (HTTPS на `api.nasmenu.ru`, ежедневные копии базы, ошибки — админам в Telegram): [docs/DEPLOY.md](docs/DEPLOY.md).
    Или локально (Python 3.11+):
    ```bash
    python -m venv .venv && . .venv/bin/activate

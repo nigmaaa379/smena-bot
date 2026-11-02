@@ -16,7 +16,8 @@ CONSENT_TEXT = (
     "Для работы сервиса мы обрабатываем ваши ФИО, дату рождения, телефон, ИНН, город "
     "и геопозицию во время отметки на смене (152-ФЗ «О персональных данных»). "
     "Данные используются только для подбора смен, расчётов и связи с вами и не передаются "
-    "третьим лицам, кроме работодателя смены, на которую вы записались. "
+    "третьим лицам, кроме работодателя смены, на которую вы записались, и платёжного партнёра (банка), "
+    "который проводит оплату и выплаты. "
     "Отозвать согласие можно в профиле: «Удалить аккаунт»."
 )
 
@@ -62,6 +63,11 @@ def meta_payload(settings, tz_name: str, bot_username: str) -> dict:
             "employer": [{"code": k, "title": v} for k, v in EMPLOYER_REASONS.items()],
         },
         "consent_text": CONSENT_TEXT,
+        "legal": {
+            "privacy_url": settings.privacy_url,
+            "terms_url": settings.terms_url,
+            "support": settings.support_contact,
+        },
         "timezone": tz_name,
         "bot_username": bot_username,
     }
