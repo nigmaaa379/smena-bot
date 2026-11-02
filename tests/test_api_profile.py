@@ -18,7 +18,12 @@ async def test_me_for_new_user_and_admin(api):
     token = await api.login(USER)
     status, body, _ = await api.get("/api/v1/me", token=token)
     assert status == 200
-    assert body["data"] == {"telegram_id": USER, "is_admin": False, "registered": False, "profile": None}
+    data = body["data"]
+    assert {k: data[k] for k in ("user_id", "telegram_id", "is_admin", "registered", "profile")} == {
+        "user_id": USER, "telegram_id": USER, "is_admin": False, "registered": False, "profile": None}
+    assert [i["provider"] for i in data["identities"]] == ["telegram"]
+    assert data["identities"][0]["removable"] is False
+    assert data["prefill"] == {"full_name": "", "phone": "", "email": "", "birth_date": ""}
     admin = await api.login(999)
     _, body, _ = await api.get("/api/v1/me", token=admin)
     assert body["data"]["is_admin"] is True
