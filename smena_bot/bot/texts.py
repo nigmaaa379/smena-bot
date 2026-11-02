@@ -24,7 +24,7 @@ CONSENT = (
 
 HELP = (
     "<b>Как это работает</b>\n\n"
-    "🙋 <b>Исполнителям</b>\n"
+    "🙋 <b>Исполнителям</b> — самозанятым или ИП (статус проверяем в ФНС, /tax)\n"
     "1. Найдите смену в своём городе и запишитесь.\n"
     "2. Бесплатная отмена — не позже чем за {free_cancel} ч до начала.\n"
     "3. На месте нажмите «Я на месте» и отправьте геопозицию.\n"
@@ -33,11 +33,39 @@ HELP = (
     "6. Оценивайте работодателей — рейтинг виден в карточках смен.\n"
     "⚠️ {max_strikes} поздние отмены или невыхода — блокировка.\n\n"
     "🏢 <b>Работодателям</b>\n"
-    "1. После регистрации компания проходит проверку.\n"
+    "1. После регистрации и заполнения реквизитов в приложении компания проходит проверку.\n"
     "2. Создайте смену: время, адрес, оплата, число мест.\n"
     "3. Подтверждайте выполненные смены и оценивайте исполнителей.\n\n"
-    "Команды: /start — меню, /cancel — отменить ввод, /help — помощь, /delete_me — удалить аккаунт."
+    "Команды: /start — меню, /cancel — отменить ввод, /help — помощь, /tax — статус самозанятого, "
+    "/delete_me — удалить аккаунт."
 )
+
+
+TAX_ICONS = {"confirmed": "✅", "pending": "⏳", "error": "⏳", "not_registered": "⚠️"}
+
+
+def tax_line(user: User) -> str:
+    """Статус самозанятого/ИП для профиля; без него брать смены нельзя."""
+    from ..services.tax import FORM_TITLES
+
+    if user.tax_status == "confirmed":
+        return f"🧾 {FORM_TITLES.get(user.tax_form or 'npd')}: ✅ подтверждено ФНС"
+    titles = {"pending": "проверяем в ФНС", "error": "ФНС не ответила, проверим позже",
+              "not_registered": "не самозанятый — брать смены нельзя (/tax)"}
+    return f"🧾 Самозанятость: {TAX_ICONS[user.tax_status]} {titles.get(user.tax_status, '')}"
+
+
+def tax_text(user: User) -> str:
+    """Подробно о статусе самозанятого: что значит и что делать."""
+    from ..services.npd import MY_TAX_URL
+    from ..services.tax import status_message
+
+    text = f"{TAX_ICONS.get(user.tax_status, '⏳')} {status_message(user)}"
+    if user.tax_status == "not_registered":
+        text += f"\n\n📲 «Мой налог»: {MY_TAX_URL}\nПосле регистрации отправьте /tax — проверим снова."
+    elif user.tax_status in ("pending", "error"):
+        text += "\nКогда статус подтвердится, мы пришлём сообщение. Проверить вручную: /tax"
+    return text
 
 
 def profile_text(user: User) -> str:
@@ -52,6 +80,7 @@ def profile_text(user: User) -> str:
             f"{rating}\n"
             f"Штрафы: {user.strikes}\n"
             f"Статус: {status}\n"
+            f"{tax_line(user)}\n"
             f"🔔 Уведомления о новых сменах: {notify}"
         )
     status = "✅ проверена" if user.verified else "⏳ на проверке"

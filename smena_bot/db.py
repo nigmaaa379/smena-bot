@@ -222,6 +222,39 @@ MIGRATIONS: list[str] = [
     CREATE UNIQUE INDEX IF NOT EXISTS idx_app_sessions_refresh ON app_sessions(refresh_hash);
     CREATE INDEX IF NOT EXISTS idx_app_sessions_prev ON app_sessions(prev_refresh_hash);
     """,
+    # 8: исполнители — только самозанятые или ИП (проверка в ФНС); реквизиты компаний для договоров
+    """
+    ALTER TABLE users ADD COLUMN tax_status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (tax_status IN ('pending', 'confirmed', 'not_registered', 'error'));
+    ALTER TABLE users ADD COLUMN tax_form TEXT CHECK (tax_form IN ('npd', 'ip'));
+    ALTER TABLE users ADD COLUMN tax_ogrnip TEXT;
+    ALTER TABLE users ADD COLUMN tax_checked_at TEXT;
+    CREATE INDEX IF NOT EXISTS idx_users_tax ON users(role, tax_status, tax_checked_at);
+    CREATE TABLE IF NOT EXISTS companies (
+        user_id             INTEGER PRIMARY KEY REFERENCES users(id),
+        legal_form          TEXT NOT NULL CHECK (legal_form IN ('ooo', 'ip')),
+        inn                 TEXT NOT NULL,
+        kpp                 TEXT NOT NULL DEFAULT '',
+        ogrn                TEXT NOT NULL,             -- ОГРН или ОГРНИП
+        full_name           TEXT NOT NULL,
+        short_name          TEXT NOT NULL,
+        legal_address       TEXT NOT NULL DEFAULT '',
+        registry_status     TEXT NOT NULL DEFAULT '',  -- статус в ЕГРЮЛ/ЕГРИП на момент проверки
+        source              TEXT NOT NULL CHECK (source IN ('registry', 'manual')),
+        signatory_name      TEXT NOT NULL,
+        signatory_position  TEXT NOT NULL,
+        signatory_basis     TEXT NOT NULL CHECK (signatory_basis IN ('charter', 'power_of_attorney', 'egrip')),
+        signatory_doc       TEXT NOT NULL DEFAULT '',  -- номер и дата доверенности
+        bik                 TEXT NOT NULL,
+        bank_name           TEXT NOT NULL,
+        account             TEXT NOT NULL,
+        corr_account        TEXT NOT NULL,
+        doc_email           TEXT NOT NULL,
+        checked_at          TEXT,
+        created_at          TEXT NOT NULL,
+        updated_at          TEXT NOT NULL
+    );
+    """,
 ]
 
 
