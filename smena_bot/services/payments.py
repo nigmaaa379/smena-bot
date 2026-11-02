@@ -6,6 +6,8 @@
 
 * FakeProvider — для тестов и локальной разработки, деньги не двигаются.
 * YooKassaProvider — ЮKassa «Безопасная сделка» (deals / payments / payouts / refunds).
+  Кошелёк: привязка карты работодателя (payment_methods, у нас — только id сохранённого способа),
+  выплаты исполнителю на карту по payout_token из виджета ЮKassa (номер карты к нам не попадает).
   Перед запуском проверить в тестовом магазине ЮKassa: договор, тарифы, лимиты выплат по СБП.
 """
 from __future__ import annotations
@@ -38,6 +40,32 @@ class PaymentResult:
 
 
 @dataclass(frozen=True)
+class CardInfo:
+    last4: str
+    card_type: str = ""      # Visa, MasterCard, Mir…
+    first6: str = ""
+    issuer: str = ""
+
+
+@dataclass(frozen=True)
+class CardBinding:
+    """Привязка карты работодателя у провайдера: id — это и есть токен сохранённого способа оплаты."""
+
+    id: str
+    status: str                       # pending | succeeded | cancelled
+    confirmation_url: str | None = None
+    card: CardInfo | None = None
+
+
+# Справочник для разработки и подсказок в приложении, если провайдер не отдал список банков СБП.
+SBP_BANKS = (
+    "Сбербанк", "Т-Банк", "ВТБ", "Альфа-Банк", "Газпромбанк", "Райффайзенбанк", "Озон Банк", "Яндекс Банк",
+    "Совкомбанк", "Почта Банк", "ПСБ", "Росбанк", "МТС Банк", "Россельхозбанк", "Уралсиб", "Открытие",
+    "Банк РНКБ", "Генбанк", "ЧБРР", "Банк Санкт-Петербург", "Ак Барс", "Хоум Банк", "Ренессанс Банк",
+)
+
+
+@dataclass(frozen=True)
 class PayoutResult:
     id: str | None
     status: str                       # pending | succeeded | cancelled
@@ -48,7 +76,8 @@ class PaymentProvider(Protocol):
     name: str
 
     async def create_payment(self, *, total: int, payout_amount: int, description: str,
-                             idempotence_key: str, metadata: dict[str, str]) -> PaymentResult: ...
+                             idempotence_key: str, metadata: dict[str, str],
+                             payment_method_id: str | None = None) -> PaymentResult: ...
 
     async def get_payment(self, payment_id: str) -> PaymentResult: ...
 
@@ -58,9 +87,16 @@ class PaymentProvider(Protocol):
                      idempotence_key: str) -> str: ...
 
     async def create_payout(self, *, amount: int, phone: str, bank: str, deal_id: str | None,
-                            description: str, idempotence_key: str, metadata: dict[str, str]) -> PayoutResult: ...
+                            description: str, idempotence_key: str, metadata: dict[str, str],
+                            payout_token: str | None = None) -> PayoutResult: ...
 
     async def get_payout(self, payout_id: str) -> PayoutResult: ...
+
+    async def create_card_binding(self, *, idempotence_key: str) -> CardBinding: ...
+
+    async def get_card_binding(self, binding_id: str) -> CardBinding: ...
+
+    async def sbp_banks(self) -> list[str]: ...
 
 
 # --- Fake -------------------------------------------------------------------------------------
@@ -77,15 +113,22 @@ class FakeProvider:
     refunds: list[tuple[str, int]] = field(default_factory=list)
     payouts: dict[str, PayoutResult] = field(default_factory=dict)
     payout_requests: list[dict] = field(default_factory=list)
+    bindings: dict[str, CardBinding] = field(default_factory=dict)
+    payment_requests: list[dict] = field(default_factory=list)
     _keys: dict[str, object] = field(default_factory=dict)
     _ids: itertools.count = field(default_factory=lambda: itertools.count(1))
 
-    async def create_payment(self, *, total, payout_amount, description, idempotence_key, metadata):
+    async def create_payment(self, *, total, payout_amount, description, idempotence_key, metadata,
+                             payment_method_id=None):
         if idempotence_key in self._keys:
             return self.payments[self._keys[idempotence_key]]
+        if payment_method_id is not None and payment_method_id not in self.bindings:
+            raise PaymentError("Карта не найдена у платёжного сервиса. Привяжите её заново.")
+        self.payment_requests.append({"total": total, "payment_method_id": payment_method_id})
         payment_id = f"fake-pay-{next(self._ids)}"
-        status = SUCCEEDED if self.auto_succeed else PENDING
-        url = None if self.auto_succeed else f"https://pay.example.test/checkout/{payment_id}"
+        # Сохранённая карта списывается без перехода на страницу оплаты.
+        status = SUCCEEDED if self.auto_succeed or payment_method_id else PENDING
+        url = None if status == SUCCEEDED else f"https://pay.example.test/checkout/{payment_id}"
         self.payments[payment_id] = PaymentResult(payment_id, status, url, f"fake-deal-{payment_id}")
         self._keys[idempotence_key] = payment_id
         return self.payments[payment_id]
@@ -114,10 +157,14 @@ class FakeProvider:
         self._keys[idempotence_key] = refund_id
         return refund_id
 
-    async def create_payout(self, *, amount, phone, bank, deal_id, description, idempotence_key, metadata):
+    async def create_payout(self, *, amount, phone, bank, deal_id, description, idempotence_key, metadata,
+                            payout_token=None):
         if idempotence_key in self._keys:
             return self.payouts[self._keys[idempotence_key]]
-        self.payout_requests.append({"amount": amount, "phone": phone, "bank": bank, "deal_id": deal_id})
+        request = {"amount": amount, "phone": phone, "bank": bank, "deal_id": deal_id}
+        if payout_token:
+            request = {"amount": amount, "payout_token": payout_token, "deal_id": deal_id}
+        self.payout_requests.append(request)
         payout_id = f"fake-payout-{next(self._ids)}"
         result = (PayoutResult(payout_id, CANCELLED, "Банк получателя отклонил перевод")
                   if self.fail_payouts else PayoutResult(payout_id, SUCCEEDED))
@@ -127,6 +174,31 @@ class FakeProvider:
 
     async def get_payout(self, payout_id):
         return self.payouts[payout_id]
+
+    async def create_card_binding(self, *, idempotence_key):
+        if idempotence_key in self._keys:
+            return self.bindings[self._keys[idempotence_key]]
+        binding_id = f"fake-pm-{next(self._ids)}"
+        self._keys[idempotence_key] = binding_id
+        if self.auto_succeed:
+            self.bindings[binding_id] = CardBinding(binding_id, SUCCEEDED, None, CardInfo("4242", "Visa", "424242"))
+        else:
+            self.bindings[binding_id] = CardBinding(binding_id, PENDING,
+                                                    f"https://pay.example.test/bind/{binding_id}")
+        return self.bindings[binding_id]
+
+    def complete_binding(self, binding_id: str, *, succeeded: bool = True, last4: str = "4444") -> None:
+        """Тест/демо: пользователь ввёл карту на странице платёжного сервиса (или закрыл её)."""
+        self.bindings[binding_id] = (CardBinding(binding_id, SUCCEEDED, None, CardInfo(last4, "MasterCard", "555555"))
+                                     if succeeded else CardBinding(binding_id, CANCELLED))
+
+    async def get_card_binding(self, binding_id):
+        if binding_id not in self.bindings:
+            raise PaymentError("Привязка карты не найдена у платёжного сервиса.")
+        return self.bindings[binding_id]
+
+    async def sbp_banks(self):
+        return list(SBP_BANKS)
 
 
 # --- ЮKassa -----------------------------------------------------------------------------------
@@ -158,6 +230,7 @@ class YooKassaProvider:
         self.return_url = return_url
         self.timeout_s = timeout_s
         self._banks: dict[str, str] | None = None
+        self._bank_names: list[str] | None = None
 
     async def _call(self, method: str, path: str, body: dict | None = None, idempotence_key: str | None = None) -> dict:
         import aiohttp
@@ -180,19 +253,24 @@ class YooKassaProvider:
             log.warning("yookassa %s %s failed: %s", method, path, err)
             raise PaymentError("Платёжный сервис временно недоступен. Попробуйте позже.") from err
 
-    async def create_payment(self, *, total, payout_amount, description, idempotence_key, metadata):
+    async def create_payment(self, *, total, payout_amount, description, idempotence_key, metadata,
+                             payment_method_id=None):
         deal = await self._call("POST", "/deals", {
             "type": "safe_deal", "fee_moment": "deal_closed", "description": description[:128],
             "metadata": metadata,
         }, idempotence_key=f"{idempotence_key}-deal")
-        payment = await self._call("POST", "/payments", {
+        body = {
             "amount": _money(total),
             "capture": True,
+            # Для сохранённой карты подтверждение (3-D Secure) нужно не всегда; если нужно — вернётся ссылка.
             "confirmation": {"type": "redirect", "return_url": self.return_url},
             "description": description[:128],
             "metadata": metadata,
             "deal": {"id": deal["id"], "settlements": [{"type": "payout", "amount": _money(payout_amount)}]},
-        }, idempotence_key=idempotence_key)
+        }
+        if payment_method_id:
+            body["payment_method_id"] = payment_method_id
+        payment = await self._call("POST", "/payments", body, idempotence_key=idempotence_key)
         return self._payment(payment, deal["id"])
 
     @staticmethod
@@ -225,6 +303,7 @@ class YooKassaProvider:
         if self._banks is None:
             data = await self._call("GET", "/sbp_banks")
             self._banks = {item["name"].strip().lower(): item["bank_id"] for item in data.get("items", [])}
+            self._bank_names = [item["name"].strip() for item in data.get("items", [])]
         name = bank.strip().lower()
         if name in self._banks:
             return self._banks[name]
@@ -233,16 +312,16 @@ class YooKassaProvider:
                 return bank_id
         return None
 
-    async def create_payout(self, *, amount, phone, bank, deal_id, description, idempotence_key, metadata):
-        bank_id = await self._bank_id(bank)
-        if bank_id is None:
-            return PayoutResult(None, CANCELLED, f"Банк «{bank}» не найден в СБП")
-        body: dict = {
-            "amount": _money(amount),
-            "payout_destination_data": {"type": "sbp", "phone": phone.lstrip("+"), "bank_id": bank_id},
-            "description": description[:128],
-            "metadata": metadata,
-        }
+    async def create_payout(self, *, amount, phone, bank, deal_id, description, idempotence_key, metadata,
+                            payout_token=None):
+        body: dict = {"amount": _money(amount), "description": description[:128], "metadata": metadata}
+        if payout_token:
+            body["payout_token"] = payout_token  # карта из виджета ЮKassa
+        else:
+            bank_id = await self._bank_id(bank)
+            if bank_id is None:
+                return PayoutResult(None, CANCELLED, f"Банк «{bank}» не найден в СБП")
+            body["payout_destination_data"] = {"type": "sbp", "phone": phone.lstrip("+"), "bank_id": bank_id}
         if deal_id:
             body["deal"] = {"id": deal_id}
         return self._payout(await self._call("POST", "/payouts", body, idempotence_key=idempotence_key))
@@ -256,6 +335,31 @@ class YooKassaProvider:
 
     async def get_payout(self, payout_id):
         return self._payout(await self._call("GET", f"/payouts/{payout_id}"))
+
+    # Привязка карты без списания: POST /payment_methods → страница ЮKassa → способ оплаты сохранён.
+    async def create_card_binding(self, *, idempotence_key):
+        data = await self._call("POST", "/payment_methods", {
+            "type": "bank_card",
+            "confirmation": {"type": "redirect", "return_url": self.return_url},
+        }, idempotence_key=idempotence_key)
+        return self._binding(data)
+
+    async def get_card_binding(self, binding_id):
+        return self._binding(await self._call("GET", f"/payment_methods/{binding_id}"))
+
+    @staticmethod
+    def _binding(data: dict) -> CardBinding:
+        raw = data.get("status", "")
+        status = SUCCEEDED if raw == "active" and data.get("saved") else CANCELLED if raw == "inactive" else PENDING
+        card = data.get("card") or {}
+        info = CardInfo(str(card.get("last4", ""))[-4:], str(card.get("card_type", ""))[:20],
+                        str(card.get("first6", ""))[:6], str(card.get("issuer_name", ""))[:60]) if card else None
+        confirmation = data.get("confirmation") or {}
+        return CardBinding(data["id"], status, confirmation.get("confirmation_url"), info)
+
+    async def sbp_banks(self):
+        await self._bank_id("")  # загружает справочник банков СБП один раз
+        return sorted(self._bank_names or [])
 
 
 def build_provider(settings) -> PaymentProvider | None:

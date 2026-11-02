@@ -121,6 +121,13 @@ class UserService:
             raise ConflictError("Сначала завершите или отмените активные смены.")
         if unpaid["n"]:
             raise ConflictError("У вас есть невыплаченные смены. Удалить аккаунт можно после выплаты.")
+        money = await self.db.fetchone(
+            """SELECT (SELECT COALESCE(SUM(available), 0) FROM balances WHERE user_id = ?) AS balance,
+                      (SELECT COUNT(*) FROM topups WHERE user_id = ? AND status = 'awaiting') AS topups""",
+            (user_id, user_id))
+        if money["balance"] or money["topups"]:
+            raise ConflictError("На балансе компании остались деньги или есть неоплаченный счёт. "
+                                "Напишите в поддержку — вернём остаток на расчётный счёт.")
         await self.db.execute(
             """UPDATE users SET deleted = 1, blocked = 1, notify_new = 0,
                       full_name = 'Удалённый пользователь', phone = '', inn = '', payout_bank = NULL,
@@ -130,6 +137,9 @@ class UserService:
                WHERE id = ?""",
             (user_id,),
         )
+        await self.db.execute(
+            "UPDATE payment_methods SET status = 'removed', token = NULL, phone = NULL, provider_ref = NULL, "
+            "confirmation_url = NULL, is_default = 0 WHERE user_id = ?", (user_id,))
         if self.companies is not None:
             await self.companies.anonymize(user_id)
         if self.accounts is not None:
@@ -145,9 +155,15 @@ class UserService:
         await self.db.execute("UPDATE users SET notify_new = ? WHERE id = ?", (int(enabled), user_id))
 
     async def set_payout_bank(self, user_id: int, raw: str) -> User:
+        """Банк для СБП из бота или старого профиля: это же становится основным способом выплат в кошельке."""
+        from .wallet import upsert_sbp
+
         bank = clean_bank_name(raw)
         await self.db.execute("UPDATE users SET payout_bank = ? WHERE id = ? AND role = 'worker'", (bank, user_id))
-        return await self.require(user_id)
+        user = await self.require(user_id)
+        if user.is_worker and user.phone:
+            await upsert_sbp(self.db, self.clock.now().isoformat(), user_id, user.phone, bank)
+        return user
 
     async def list_unverified_employers(self) -> list[User]:
         rows = await self.db.fetchall(
