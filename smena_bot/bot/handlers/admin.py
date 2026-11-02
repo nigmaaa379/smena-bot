@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Awaitable, Callable
 from html import escape as h
 
@@ -74,19 +75,42 @@ def set_chat_resolver(resolver: ChatResolver | None) -> None:
     _chat_resolver = resolver
 
 
+Pusher = Callable[[int, str], Awaitable[int]]
+_pusher: Pusher | None = None
+
+
+def set_pusher(pusher: Pusher | None) -> None:
+    """Каждое уведомление дублируется пушем в приложения пользователя (если он их установил)."""
+    global _pusher
+    _pusher = pusher
+
+
 async def safe_send(bot: Bot, chat_id: int, text: str, **kwargs) -> bool:
     """Отправка уведомления, которая не роняет обработку, если пользователь заблокировал бота.
 
-    `chat_id` — id аккаунта: для аккаунтов из Telegram он и есть чат, для остальных — ищем привязку."""
+    `chat_id` — id аккаунта: для аккаунтов из Telegram он и есть чат, для остальных — ищем привязку.
+    Пуш в приложения уходит всегда — так уведомления получают и аккаунты без Telegram.
+    `True` — сообщение доставлено хотя бы одним способом."""
+    pushed = await _push(chat_id, text)
     if chat_id >= ACCOUNT_ID_BASE:
         chat_id = await _chat_resolver(chat_id) if _chat_resolver else None
         if chat_id is None:
-            return False
+            return pushed
     try:
         await bot.send_message(chat_id, text, **kwargs)
         return True
     except TelegramAPIError as err:
         log.warning("send to %s failed: %s", chat_id, err)
+        return pushed
+
+
+async def _push(account_id: int, text: str) -> bool:
+    if _pusher is None:
+        return False
+    try:
+        return await _pusher(account_id, text) > 0
+    except Exception:
+        log.exception("push to %s failed", account_id)
         return False
 
 
@@ -187,8 +211,33 @@ async def admin_stats(message: Message, services: Services) -> None:
     await message.answer(stats_text(await services.stats.overview()))
 
 
+SUPPORT_REF = re.compile(r"^" + re.escape(messages.SUPPORT_HEADER) + r"(\d{1,10})\b")
+
+
+def support_ticket_ref(message: Message, services: Services) -> dict | bool:
+    """Фильтр: администратор ответил (reply) на пересланное ботом обращение — вернуть его номер."""
+    reply = message.reply_to_message
+    if (message.from_user is None or not is_admin(services, message.from_user.id) or reply is None
+            or not message.text or message.text.startswith("/")):
+        return False
+    match = SUPPORT_REF.match(reply.text or "")
+    return {"ticket_id": int(match.group(1))} if match else False
+
+
+async def support_answer(message: Message, services: Services, ticket_id: int) -> None:
+    try:
+        ticket = await services.support.reply_as_support(message.from_user.id, ticket_id, message.text,
+                                                         channel="telegram")
+    except DomainError as err:
+        await message.answer(f"Не отправлено: {h(err.message)}")
+        return
+    await safe_send(message.bot, ticket.user_id, messages.support_reply(ticket, ticket.messages[-1]))
+    await message.answer(f"✅ Ответ по обращению №{ticket.id} отправлен пользователю.")
+
+
 def create_router() -> Router:
     router = Router(name="admin")
+    router.message.register(support_answer, support_ticket_ref)
     router.callback_query.register(admin_decision, AdminCb.filter())
     router.message.register(pending_employers, Command("pending"))
     router.message.register(block_user, Command("block", "unblock"))
