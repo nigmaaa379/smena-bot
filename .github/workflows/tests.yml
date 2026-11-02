@@ -8,6 +8,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - run: sudo apt-get install -y --no-install-recommends fonts-dejavu-core || true
       - run: pip install -r requirements-dev.txt
       - run: python -m pyflakes smena_bot tests
       - run: pytest -q
