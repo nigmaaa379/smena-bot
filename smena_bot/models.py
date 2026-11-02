@@ -27,6 +27,15 @@ class User:
     rating_sum: int
     rating_count: int
     payout_bank: str | None = None
+    tax_status: str = "pending"
+    tax_form: str | None = None
+    tax_ogrnip: str | None = None
+    tax_checked_at: datetime | None = None
+
+    @property
+    def can_book(self) -> bool:
+        """Брать смены могут только подтверждённые самозанятые или ИП."""
+        return self.is_worker and self.tax_status == "confirmed"
 
     @property
     def is_worker(self) -> bool:
@@ -52,7 +61,9 @@ class User:
             company_name=row["company_name"], verified=bool(row["verified"]),
             blocked=bool(row["blocked"]), strikes=row["strikes"], notify_new=bool(row["notify_new"]),
             rating_sum=row["rating_sum"], rating_count=row["rating_count"],
-            payout_bank=row["payout_bank"],
+            payout_bank=row["payout_bank"], tax_status=row["tax_status"], tax_form=row["tax_form"],
+            tax_ogrnip=row["tax_ogrnip"],
+            tax_checked_at=_dt(row["tax_checked_at"]),
         )
 
 
@@ -206,4 +217,44 @@ class Dispute:
             status=row["status"], resolution=row["resolution"], worker_amount=row["worker_amount"],
             resolution_comment=row["resolution_comment"], resolved_by=row["resolved_by"],
             created_at=_dt(row["created_at"]), resolved_at=_dt(row["resolved_at"]),
+        )
+
+
+@dataclass(frozen=True)
+class Company:
+    """Реквизиты компании-заказчика: попадают в договоры и акты."""
+
+    user_id: int
+    legal_form: str          # ooo | ip
+    inn: str
+    kpp: str
+    ogrn: str
+    full_name: str
+    short_name: str
+    legal_address: str
+    registry_status: str
+    source: str              # registry — данные из ЕГРЮЛ/ЕГРИП, manual — введены вручную
+    signatory_name: str
+    signatory_position: str
+    signatory_basis: str     # charter | power_of_attorney | egrip
+    signatory_doc: str
+    bik: str
+    bank_name: str
+    account: str
+    corr_account: str
+    doc_email: str
+    checked_at: datetime | None
+    updated_at: datetime
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> "Company":
+        return cls(
+            user_id=row["user_id"], legal_form=row["legal_form"], inn=row["inn"], kpp=row["kpp"],
+            ogrn=row["ogrn"], full_name=row["full_name"], short_name=row["short_name"],
+            legal_address=row["legal_address"], registry_status=row["registry_status"], source=row["source"],
+            signatory_name=row["signatory_name"], signatory_position=row["signatory_position"],
+            signatory_basis=row["signatory_basis"], signatory_doc=row["signatory_doc"], bik=row["bik"],
+            bank_name=row["bank_name"], account=row["account"], corr_account=row["corr_account"],
+            doc_email=row["doc_email"], checked_at=_dt(row["checked_at"]),
+            updated_at=datetime.fromisoformat(row["updated_at"]),
         )
