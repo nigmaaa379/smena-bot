@@ -11,6 +11,7 @@ from .attendance import AttendanceService
 from .auth import AppAuthService
 from .bookings import BookingService
 from .companies import CompanyService
+from .control import ControlService
 from .documents import DocumentService
 from .escrow import EscrowService
 from .npd import NpdChecker, build_npd_checker
@@ -56,6 +57,7 @@ class Services:
     documents: DocumentService
     push: PushService
     support: SupportService
+    control: ControlService
 
     @classmethod
     def build(cls, db: Database, clock: Clock, settings: Settings,
@@ -92,4 +94,4 @@ class Services:
                    oauth=build_oauth_providers(settings) if oauth is None else oauth,
                    apple=apple or AppleVerifier(settings), companies=companies, tax=tax, wallet=wallet,
                    documents=documents, push=PushService(db, clock, settings, push),
-                   support=SupportService(db, clock, settings))
+                   support=SupportService(db, clock, settings), control=ControlService(db, clock))

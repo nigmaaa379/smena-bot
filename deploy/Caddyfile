@@ -23,6 +23,11 @@
 		reverse_proxy bot:8080
 	}
 
+	# Центр контроля — веб-админка (данные отдаёт API только администраторам из ADMIN_IDS)
+	handle /admin* {
+		reverse_proxy bot:8080
+	}
+
 	# Политика, соглашение, удаление аккаунта — ссылки для App Store, Google Play и RuStore
 	handle_path /legal/* {
 		root * /srv/legal
