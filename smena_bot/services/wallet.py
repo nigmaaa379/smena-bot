@@ -248,6 +248,8 @@ async def payment_card(db: Database, user_id: int, method_id: int) -> Method:
 # --- сервис ----------------------------------------------------------------------------------
 
 class WalletService:
+    documents = None  # DocumentService — назначается в Services.build
+
     def __init__(self, db: Database, clock: Clock, settings: Settings, provider: PaymentProvider | None,
                  escrow: "EscrowService", payouts: "PayoutService", companies: "CompanyService") -> None:
         self.db = db
@@ -482,7 +484,12 @@ class WalletService:
             "INSERT INTO topups (user_id, amount, status, number, created_at) VALUES (?, ?, 'awaiting', ?, ?)",
             (user.id, amount, f"tmp-{uuid.uuid4().hex}", now))
         await self.db.execute("UPDATE topups SET number = ? WHERE id = ?", (f"НС-{topup_id:06d}", topup_id))
+        await self._invoice(topup_id)
         return await self._topup(topup_id)
+
+    async def _invoice(self, topup_id: int) -> None:
+        if self.documents is not None:
+            await self.documents.safe(self.documents.on_topup, topup_id)
 
     async def _topup(self, topup_id: int) -> Topup:
         row = await self.db.fetchone("SELECT * FROM topups WHERE id = ?", (topup_id,))
@@ -507,6 +514,7 @@ class WalletService:
             "UPDATE topups SET status = 'cancelled' WHERE id = ? AND status = 'awaiting'", (topup_id,))
         if changed != 1:
             raise ConflictError("Счёт уже оплачен или отменён.")
+        await self._invoice(topup_id)
         return await self._topup(topup_id)
 
     def _require_admin(self, admin_id: int) -> None:
@@ -530,6 +538,7 @@ class WalletService:
             raise ConflictError("Счёт уже зачислен или отменён.")
         await credit_balance(self.db, now, topup.user_id, topup.amount, kind="topup", topup_id=topup.id,
                              comment=f"Счёт № {topup.number}")
+        await self._invoice(topup_id)
         return await self._topup(topup_id)
 
     # --- сводка и история -------------------------------------------------------------------
