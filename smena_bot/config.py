@@ -8,8 +8,11 @@ STRING_SETTINGS = (
     "privacy_url", "terms_url", "support_contact", "smtp_host", "smtp_user", "smtp_password", "smtp_from",
     "smsru_api_id", "dev_fixed_code", "public_url", "app_redirect_url", "yandex_client_id",
     "yandex_client_secret", "vk_client_id", "apple_audiences", "npd_check", "npd_api_url",
-    "dadata_api_key", "dadata_url",
+    "dadata_api_key", "dadata_url", "yookassa_payout_account_id", "invoice_recipient_name",
+    "invoice_recipient_inn", "invoice_recipient_kpp", "invoice_recipient_account", "invoice_recipient_bik",
+    "invoice_recipient_bank", "invoice_recipient_corr",
 )
+INVOICE_FIELDS = ("name", "inn", "kpp", "account", "bik", "bank", "corr")
 
 
 @dataclass(frozen=True)
@@ -84,6 +87,19 @@ class Settings:
     yookassa_shop_id: str = ""
     yookassa_secret_key: str = ""
     payment_return_url: str = "https://api.nasmenu.ru/payment/done"
+    # Кошелёк: выплаты на карту — виджет ЮKassa (account_id; пусто — id магазина)
+    yookassa_payout_account_id: str = ""
+    card_session_ttl_min: int = 30   # ссылка на ввод карты для выплат действует N минут
+    # Пополнение баланса работодателя по счёту: реквизиты номинального счёта платёжного партнёра.
+    # Пока не заполнены все (КПП — кроме ИП) — пополнение по счёту выключено.
+    invoice_recipient_name: str = ""
+    invoice_recipient_inn: str = ""
+    invoice_recipient_kpp: str = ""
+    invoice_recipient_account: str = ""
+    invoice_recipient_bik: str = ""
+    invoice_recipient_bank: str = ""
+    invoice_recipient_corr: str = ""
+    topup_min: int = 1000            # минимальная сумма пополнения, ₽
     # Публичные документы (отдаёт Caddy из deploy/site, см. docs/DEPLOY.md)
     privacy_url: str = "https://api.nasmenu.ru/legal/privacy"
     terms_url: str = "https://api.nasmenu.ru/legal/terms"
@@ -113,6 +129,18 @@ class Settings:
     @property
     def escrow_enabled(self) -> bool:
         return bool(self.payment_provider)
+
+    @property
+    def invoice_recipient(self) -> dict[str, str] | None:
+        """Получатель платежа по счёту на пополнение. Для fake-провайдера — демонстрационные реквизиты."""
+        values = {name: getattr(self, f"invoice_recipient_{name}") for name in INVOICE_FIELDS}
+        if all(v for k, v in values.items() if k != "kpp"):
+            return values
+        if self.payment_provider == "fake":
+            return {"name": "ООО «Демо-получатель» (тестовый режим)", "inn": "7700000000", "kpp": "770001001",
+                    "account": "40702810000000000000", "bik": "044525000", "bank": "ДЕМО-БАНК",
+                    "corr": "30101810000000000000"}
+        return None
 
     @property
     def funding_required(self) -> bool:

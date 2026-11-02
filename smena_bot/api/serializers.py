@@ -311,6 +311,7 @@ def funding_json(funding, tz: ZoneInfo) -> dict:
         "confirmation_url": deposit.confirmation_url if deposit and deposit.status == "pending" else None,
         "paid_at": iso(deposit.paid_at, tz) if deposit else None,
         "refunded_amount": deposit.refunded_amount if deposit and deposit.status == "settled" else None,
+        "source": deposit.source if deposit and deposit.status != "cancelled" else None,
     }
 
 
@@ -360,4 +361,65 @@ def admin_dispute_json(view, tz: ZoneInfo) -> dict:
                      "funded": shift.funded}
     data["worker"] = _party(view.worker)
     data["employer"] = _party(view.employer)
+    return data
+
+
+# --- кошелёк ---------------------------------------------------------------------------------
+
+TRANSACTION_STATUS_TITLES = {
+    "pending": "В обработке", "held": "В резерве", "done": "Готово", "failed": "Не прошла", "cancelled": "Отменено",
+}
+PAYOUT_STATUS_TITLES = {"done": "Выплачено", "pending": "Ждёт выплаты"}
+
+
+def method_json(method, tz: ZoneInfo) -> dict:
+    """Способ оплаты или выплаты. Токен провайдера и полный номер телефона наружу не отдаются."""
+    from ..services.wallet import mask_phone
+
+    return {
+        "id": method.id,
+        "purpose": method.purpose,            # payment | payout
+        "type": method.type,                  # card | sbp
+        "status": method.status,              # pending | active
+        "title": method.title,
+        "card_last4": method.card_last4,
+        "card_type": method.card_type,
+        "bank": method.bank,
+        "phone_masked": mask_phone(method.phone) if method.phone else None,
+        "is_default": method.is_default,
+        "confirmation_url": method.confirmation_url if method.status == "pending" else None,
+        "created_at": iso(method.created_at, tz),
+    }
+
+
+def transaction_json(tx, tz: ZoneInfo) -> dict:
+    titles = PAYOUT_STATUS_TITLES if tx.kind == "payout" else {}
+    return {
+        "id": tx.key,
+        "kind": tx.kind,                      # payout | shift_payment | refund | topup
+        "title": tx.title,
+        "amount": tx.amount,
+        "status": tx.status,                  # pending | held | done | failed | cancelled
+        "status_title": titles.get(tx.status) or TRANSACTION_STATUS_TITLES.get(tx.status, tx.status),
+        "at": iso(tx.at, tz),
+        "shift_id": tx.shift_id,
+        "method_title": tx.method_title,
+        "error": tx.error,
+    }
+
+
+def topup_json(topup, tz: ZoneInfo, *, recipient: dict | None, purpose: str, payer=None) -> dict:
+    data = {
+        "id": topup.id,
+        "number": topup.number,
+        "amount": topup.amount,
+        "status": topup.status,               # awaiting | paid | cancelled
+        "created_at": iso(topup.created_at, tz),
+        "paid_at": iso(topup.paid_at, tz),
+        "invoice": {
+            "recipient": recipient,
+            "purpose": purpose,
+            "payer": ({"name": payer.full_name, "inn": payer.inn, "kpp": payer.kpp} if payer is not None else None),
+        },
+    }
     return data

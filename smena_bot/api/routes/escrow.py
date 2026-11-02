@@ -35,10 +35,18 @@ async def funding_status(request: web.Request) -> web.Response:
 
 @routes.post("/api/v1/shifts/{id}/funding")
 async def start_funding(request: web.Request) -> web.Response:
-    """Создать оплату смены. В ответе confirmation_url — страница оплаты у платёжного партнёра."""
+    """Создать оплату смены. source: checkout (страница оплаты, по умолчанию), card (сохранённая карта,
+    method_id) или balance (баланс компании). Если нужна страница оплаты — в ответе confirmation_url."""
     c = ctx(request)
     employer = await current_employer(request)
-    funding, became_funded = await c.services.escrow.start_funding(employer.id, path_id(request))
+    fields = Fields(await read_json(request))
+    source = fields.string("source", required=False, max_len=20, default="checkout") or "checkout"
+    if source not in ("checkout", "card", "balance"):
+        fields.fail("source", "checkout, card или balance.")
+    method_id = fields.integer("method_id", min_value=1, max_value=2**31, required=source == "card")
+    fields.check()
+    funding, became_funded = await c.services.escrow.start_funding(
+        employer.id, path_id(request), source=source, method_id=method_id)
     if became_funded:
         c.notify(announce_funded(c, funding.shift))
     return created(_funding_response(c, funding, employer))
