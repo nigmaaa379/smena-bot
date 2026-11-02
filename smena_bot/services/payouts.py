@@ -123,9 +123,15 @@ class PayoutService:
         buf = io.StringIO()
         writer = csv.writer(buf, delimiter=";")
         writer.writerow(CSV_HEADER)
+        from .wallet import payout_destination
+
         for v in reversed(views):  # от старых к новым
+            dest = await payout_destination(self.db, v.worker.id)
+            # Для ручного перевода — СБП из кошелька; карта (токен ЮKassa) вручную недоступна.
+            phone = dest.phone if dest and not dest.token else v.worker.phone
+            bank = (dest.bank if not dest.token else f"{dest.title} (только через ЮKassa)") if dest else ""
             writer.writerow([csv_safe(x) for x in (
                 v.payout.id, f"{v.payout.created_at:%d.%m.%Y}", f"{v.shift.starts_at:%d.%m.%Y}", v.shift.title,
-                v.worker.full_name, v.worker.inn, v.worker.phone, v.worker.payout_bank or "", v.payout.amount,
+                v.worker.full_name, v.worker.inn, phone, bank, v.payout.amount,
             )])
         return buf.getvalue().encode("utf-8-sig"), len(views)

@@ -255,6 +255,69 @@ MIGRATIONS: list[str] = [
         updated_at          TEXT NOT NULL
     );
     """,
+    # 9: кошелёк — сохранённые карты, СБП и карты для выплат, баланс компании с пополнением по счёту
+    """
+    CREATE TABLE IF NOT EXISTS payment_methods (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id             INTEGER NOT NULL REFERENCES users(id),
+        purpose             TEXT NOT NULL CHECK (purpose IN ('payment', 'payout')),
+        type                TEXT NOT NULL CHECK (type IN ('card', 'sbp')),
+        status              TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('pending', 'active', 'removed')),
+        provider            TEXT NOT NULL,
+        token               TEXT,                      -- id сохранённой карты / payout_token; номер карты не храним
+        title               TEXT NOT NULL,             -- «Visa •• 4242», «СБП · Т-Банк · +7 999 ***-**-12»
+        card_last4          TEXT,
+        card_type           TEXT,
+        bank                TEXT,
+        phone               TEXT,
+        is_default          INTEGER NOT NULL DEFAULT 0,
+        provider_ref        TEXT,                      -- id привязки у провайдера или хеш ключа страницы виджета
+        confirmation_url    TEXT,
+        created_at          TEXT NOT NULL,
+        updated_at          TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_methods_user ON payment_methods(user_id, purpose, status);
+    CREATE INDEX IF NOT EXISTS idx_methods_ref ON payment_methods(provider_ref);
+    CREATE TABLE IF NOT EXISTS balances (
+        user_id             INTEGER PRIMARY KEY REFERENCES users(id),
+        available           INTEGER NOT NULL DEFAULT 0 CHECK (available >= 0),
+        updated_at          TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS balance_entries (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id             INTEGER NOT NULL REFERENCES users(id),
+        amount              INTEGER NOT NULL,          -- со знаком: + зачисление, − списание
+        kind                TEXT NOT NULL CHECK (kind IN ('topup', 'funding', 'refund', 'adjustment')),
+        shift_id            INTEGER,
+        topup_id            INTEGER,
+        comment             TEXT NOT NULL DEFAULT '',
+        created_at          TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_balance_entries_user ON balance_entries(user_id, id);
+    CREATE TABLE IF NOT EXISTS topups (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id             INTEGER NOT NULL REFERENCES users(id),
+        amount              INTEGER NOT NULL CHECK (amount > 0),
+        status              TEXT NOT NULL DEFAULT 'awaiting' CHECK (status IN ('awaiting', 'paid', 'cancelled')),
+        number              TEXT NOT NULL UNIQUE,
+        bank_ref            TEXT,
+        confirmed_by        INTEGER,
+        created_at          TEXT NOT NULL,
+        paid_at             TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_topups_status ON topups(status, id);
+    ALTER TABLE escrow_deposits ADD COLUMN source TEXT NOT NULL DEFAULT 'checkout'
+        CHECK (source IN ('checkout', 'card', 'balance'));
+    ALTER TABLE escrow_deposits ADD COLUMN method_id INTEGER;
+    ALTER TABLE payouts ADD COLUMN method_id INTEGER;
+    INSERT INTO payment_methods (user_id, purpose, type, status, provider, title, bank, phone, is_default,
+                                 created_at, updated_at)
+        SELECT id, 'payout', 'sbp', 'active', 'sbp',
+               'СБП · ' || payout_bank || ' · +7 ' || substr(phone, 3, 3) || ' ***-**-' || substr(phone, -2),
+               payout_bank, phone, 1, created_at, created_at
+        FROM users WHERE role = 'worker' AND deleted = 0 AND payout_bank IS NOT NULL AND payout_bank != ''
+             AND length(phone) = 12;
+    """,
 ]
 
 

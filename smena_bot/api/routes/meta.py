@@ -63,6 +63,12 @@ def meta_payload(settings, tz_name: str, bot_username: str, *, lookup_enabled: b
             "comment_min": MIN_COMMENT,
             "comment_max": MAX_COMMENT,
         },
+        "wallet": {
+            "cards": settings.escrow_enabled,
+            "topups": settings.escrow_enabled and settings.invoice_recipient is not None,
+            "topup_min": settings.topup_min,
+            "sbp": True,
+        },
         "dispute_reasons": {
             "worker": [{"code": k, "title": v} for k, v in WORKER_REASONS.items()],
             "employer": [{"code": k, "title": v} for k, v in EMPLOYER_REASONS.items()],
