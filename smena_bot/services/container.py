@@ -18,9 +18,11 @@ from .payments import PaymentProvider, build_provider
 from .oauth import OAuthProvider, build_oauth_providers
 from .otp import OtpService
 from .payouts import PayoutService
+from .push import PushSender, PushService
 from .ratings import RatingService
 from .registry import Registry, build_registry
 from .stats import StatsService
+from .support import SupportService
 from .shifts import ShiftService
 from .tax import TaxService
 from .senders import Sender, build_sender
@@ -52,12 +54,15 @@ class Services:
     tax: TaxService
     wallet: WalletService
     documents: DocumentService
+    push: PushService
+    support: SupportService
 
     @classmethod
     def build(cls, db: Database, clock: Clock, settings: Settings,
               provider: PaymentProvider | None = None, senders: dict[str, Sender | None] | None = None,
               oauth: dict[str, OAuthProvider] | None = None, apple: AppleVerifier | None = None,
-              npd: NpdChecker | None = None, registry: Registry | None = None) -> "Services":
+              npd: NpdChecker | None = None, registry: Registry | None = None,
+              push: dict[str, PushSender] | None = None) -> "Services":
         accounts = AccountService(db, clock)
         registry = registry or build_registry(settings)
         companies = CompanyService(db, clock, registry)
@@ -86,4 +91,5 @@ class Services:
                    escrow=escrow, accounts=accounts, otp=OtpService(db, clock, settings, senders),
                    oauth=build_oauth_providers(settings) if oauth is None else oauth,
                    apple=apple or AppleVerifier(settings), companies=companies, tax=tax, wallet=wallet,
-                   documents=documents)
+                   documents=documents, push=PushService(db, clock, settings, push),
+                   support=SupportService(db, clock, settings))

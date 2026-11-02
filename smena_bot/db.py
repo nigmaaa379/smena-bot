@@ -358,6 +358,44 @@ MIGRATIONS: list[str] = [
         UNIQUE (document_id, party)
     );
     """,
+    # 11: push-уведомления (токены устройств) и обращения в поддержку
+    """
+    CREATE TABLE IF NOT EXISTS devices (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id             INTEGER NOT NULL,
+        platform            TEXT NOT NULL CHECK (platform IN ('ios', 'android')),
+        token               TEXT NOT NULL UNIQUE,
+        environment         TEXT NOT NULL DEFAULT 'production' CHECK (environment IN ('production', 'sandbox')),
+        app_version         TEXT NOT NULL DEFAULT '',
+        session_id          INTEGER,
+        created_at          TEXT NOT NULL,
+        updated_at          TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_devices_user ON devices(user_id);
+    CREATE TABLE IF NOT EXISTS support_tickets (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id             INTEGER NOT NULL,
+        topic               TEXT NOT NULL DEFAULT 'other',
+        subject             TEXT NOT NULL,
+        status              TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'answered', 'closed')),
+        booking_id          INTEGER,
+        user_unread         INTEGER NOT NULL DEFAULT 0,   -- есть ответ, который пользователь ещё не открыл
+        created_at          TEXT NOT NULL,
+        updated_at          TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_support_user ON support_tickets(user_id, updated_at);
+    CREATE INDEX IF NOT EXISTS idx_support_status ON support_tickets(status, updated_at);
+    CREATE TABLE IF NOT EXISTS support_messages (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        ticket_id           INTEGER NOT NULL REFERENCES support_tickets(id),
+        author              TEXT NOT NULL CHECK (author IN ('user', 'support')),
+        author_id           INTEGER NOT NULL,
+        body                TEXT NOT NULL,
+        channel             TEXT NOT NULL DEFAULT 'app',  -- app | telegram
+        created_at          TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_support_messages ON support_messages(ticket_id, id);
+    """,
 ]
 
 
