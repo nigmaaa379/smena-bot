@@ -7,6 +7,7 @@ from ...categories import CATEGORIES, plain_title
 from ...regions import CITY_COORDS, MAX_DISTANCE_FROM_CITY_KM, REGIONS
 from ...services import bookings, shifts
 from ...services.companies import BASES_BY_FORM, LEGAL_FORMS, SIGNATORY_BASES
+from ...services.legal import OFFER_VERSION, offer_url
 from ...services.npd import MY_TAX_URL
 from ...services.otp import CODE_LENGTH
 from ...services.tax import FORM_TITLES, HOW_TO_REGISTER
@@ -72,6 +73,11 @@ def meta_payload(settings, tz_name: str, bot_username: str, *, lookup_enabled: b
         "dispute_reasons": {
             "worker": [{"code": k, "title": v} for k, v in WORKER_REASONS.items()],
             "employer": [{"code": k, "title": v} for k, v in EMPLOYER_REASONS.items()],
+        },
+        "documents": {
+            "offer_version": OFFER_VERSION,
+            "offer_url": offer_url(settings),
+            "offer_required": bool(settings.offer_required),
         },
         "auth": {
             "methods": (["telegram"] if bot_username else []) + settings.auth_methods,

@@ -27,9 +27,14 @@ async def _me(request: web.Request) -> dict:
     user = await c.services.users.get(user_id)
     telegram = next((i for i in await accounts.for_user(user_id) if i.provider == "telegram"), None)
     company = await c.services.companies.get(user_id) if user and user.is_employer else None
-    return me_json(user_id, user, c.services.settings, identities=await accounts.for_user(user_id),
+    data = me_json(user_id, user, c.services.settings, identities=await accounts.for_user(user_id),
                    telegram_id=int(telegram.subject) if telegram else None,
                    prefill=None if user else await _prefill(c, user_id), tz=c.tz, company=company)
+    documents = c.services.documents
+    # Оферта: приложение показывает экран принятия, если accepted = false.
+    data["offer"] = await documents.offer_status(user_id) if user else None
+    data["documents_awaiting"] = await documents.awaiting_count(user_id) if user else 0
+    return data
 
 
 async def _prefill(c, user_id: int) -> dict:

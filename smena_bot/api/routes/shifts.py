@@ -89,6 +89,7 @@ def _draft(fields: Fields, tz) -> ShiftDraft:
 async def publish(request: web.Request) -> web.Response:
     c = ctx(request)
     employer = await current_employer(request)
+    await c.services.documents.require_offer(employer.id)
     shift = await c.services.shifts.create(employer.id, _draft(Fields(await read_json(request)), c.tz))
     if not c.services.settings.funding_required:
         c.notify(c.notifier.shift_published(shift))
