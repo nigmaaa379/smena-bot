@@ -95,3 +95,21 @@ async def test_run_and_graceful_stop(world):
     await asyncio.sleep(0.05)
     await sched.stop()
     assert task.done() and not task.cancelled()
+
+
+async def test_control_digest_to_admins(world, clock):
+    h, sched, *_ = world
+    await h.services.db.execute("INSERT INTO balances (user_id, available, updated_at) VALUES (?, 100, ?)",
+                                (EMPLOYER, NOW.isoformat()))
+    report = await sched.tick()
+    assert report["control"] >= 1
+    digests = [t for t in h.texts_to(999) if "Центр контроля" in t]
+    assert len(digests) == 1 and "http://testserver/admin" in digests[0]
+    assert await h.services.control.unnotified() == []
+    clock.set(NOW + timedelta(minutes=5))           # чаще раза в 15 минут не проверяем
+    assert (await sched.tick())["control"] == 0
+    await h.services.db.execute("UPDATE balances SET available = 200 WHERE user_id = ?", (EMPLOYER,))
+    clock.set(NOW + timedelta(minutes=16))
+    assert (await sched.tick())["control"] == 0      # та же проблема — без повторного дайджеста
+    assert len([t for t in h.texts_to(999) if "Центр контроля" in t]) == 1
+    assert (await h.services.control.last_run())["finished_at"].startswith("2027-06-01T09:16")
