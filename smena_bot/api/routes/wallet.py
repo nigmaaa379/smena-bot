@@ -19,8 +19,10 @@ routes = web.RouteTableDef()
 
 async def _topup_json(c, topup) -> dict:
     payer = await c.services.companies.get(topup.user_id)
-    return topup_json(topup, c.tz, recipient=c.services.settings.invoice_recipient,
+    data = topup_json(topup, c.tz, recipient=c.services.settings.invoice_recipient,
                       purpose=c.services.wallet.purpose(topup), payer=payer)
+    data["document_id"] = await c.services.documents.invoice_id(topup.id)  # счёт в PDF
+    return data
 
 
 async def wallet_payload(c, user) -> dict:
@@ -129,6 +131,7 @@ async def create_topup(request: web.Request) -> web.Response:
     fields = Fields(await read_json(request))
     amount = fields.integer("amount", min_value=1, max_value=100_000_000)
     fields.check()
+    await c.services.documents.require_offer(user.id)
     topup = await c.services.wallet.create_topup(user, amount)
     return created(await _topup_json(c, topup))
 

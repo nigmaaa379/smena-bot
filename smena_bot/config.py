@@ -10,7 +10,8 @@ STRING_SETTINGS = (
     "yandex_client_secret", "vk_client_id", "apple_audiences", "npd_check", "npd_api_url",
     "dadata_api_key", "dadata_url", "yookassa_payout_account_id", "invoice_recipient_name",
     "invoice_recipient_inn", "invoice_recipient_kpp", "invoice_recipient_account", "invoice_recipient_bik",
-    "invoice_recipient_bank", "invoice_recipient_corr",
+    "invoice_recipient_bank", "invoice_recipient_corr", "operator_name", "operator_inn", "operator_ogrn",
+    "operator_address", "pdf_font", "pdf_font_bold",
 )
 INVOICE_FIELDS = ("name", "inn", "kpp", "account", "bik", "bank", "corr")
 
@@ -105,6 +106,14 @@ class Settings:
     terms_url: str = "https://api.nasmenu.ru/legal/terms"
     support_contact: str = ""        # e-mail или @username поддержки — показывается в приложениях
     error_alerts: int = 1            # 1 — присылать администраторам ошибки сервера в Telegram
+    # Документы: оферта, договоры, акты, счета (PDF) и простая электронная подпись
+    offer_required: int = 1          # 1 — записаться, опубликовать смену и выставить счёт можно после принятия оферты
+    operator_name: str = ""          # владелец сервиса — указывается в оферте и договорах
+    operator_inn: str = ""
+    operator_ogrn: str = ""
+    operator_address: str = ""
+    pdf_font: str = ""               # путь к TTF с кириллицей; пусто — DejaVu/Liberation из системы
+    pdf_font_bold: str = ""
 
     @property
     def auth_methods(self) -> list[str]:
