@@ -103,6 +103,8 @@ class DisputeView:
 
 
 class EscrowService:
+    documents = None  # DocumentService — назначается в Services.build
+
     def __init__(self, db: Database, clock: Clock, settings: Settings, users: UserService,
                  shifts: ShiftService, bookings: BookingService, provider: PaymentProvider | None) -> None:
         self.db = db
@@ -440,6 +442,8 @@ class EscrowService:
                 "INSERT OR IGNORE INTO payouts (booking_id, worker_id, amount, created_at) VALUES (?, ?, ?, ?)",
                 (booking.id, booking.worker_id, worker_amount, now),
             )
+        if worker_amount > 0 and self.documents is not None:
+            await self.documents.safe(self.documents.on_completed, booking.id, "dispute")
         log.info("dispute %s resolved by %s: worker gets %s of %s", dispute_id, admin_id, worker_amount, shift.pay)
         return await self.require_dispute(dispute_id)
 
