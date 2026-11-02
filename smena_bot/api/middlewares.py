@@ -100,5 +100,9 @@ async def rate_limit_middleware(request: web.Request, handler):
 
 
 async def on_prepare(request: web.Request, response: web.StreamResponse) -> None:
+    # Страница виджета карты задаёт собственную, более узкую под виджет CSP — её не перетираем.
+    own_csp = response.headers.get("Content-Security-Policy")
     response.headers.update(SECURITY_HEADERS)
+    if own_csp:
+        response.headers["Content-Security-Policy"] = own_csp
     response.headers["Server"] = "smena"
