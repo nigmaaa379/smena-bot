@@ -10,6 +10,8 @@ from ...services.companies import BASES_BY_FORM, LEGAL_FORMS, SIGNATORY_BASES
 from ...services.legal import OFFER_VERSION, offer_url
 from ...services.npd import MY_TAX_URL
 from ...services.otp import CODE_LENGTH
+from ...services.support import MESSAGE_MAX as SUPPORT_MESSAGE_MAX, MESSAGE_MIN as SUPPORT_MESSAGE_MIN
+from ...services.support import TOPICS as SUPPORT_TOPICS
 from ...services.tax import FORM_TITLES, HOW_TO_REGISTER
 from ...services.escrow import EMPLOYER_REASONS, MAX_COMMENT, MIN_COMMENT, WORKER_REASONS
 from ..context import ctx
@@ -28,7 +30,8 @@ CONSENT_TEXT = (
 )
 
 
-def meta_payload(settings, tz_name: str, bot_username: str, *, lookup_enabled: bool = False) -> dict:
+def meta_payload(settings, tz_name: str, bot_username: str, *, lookup_enabled: bool = False,
+                 push: dict[str, bool] | None = None) -> dict:
     return {
         "regions": [
             {"name": region, "cities": [
@@ -99,6 +102,14 @@ def meta_payload(settings, tz_name: str, bot_username: str, *, lookup_enabled: b
             ],
         },
         "consent_text": CONSENT_TEXT,
+        "support": {
+            "topics": [{"code": k, "title": v} for k, v in SUPPORT_TOPICS.items()],
+            "message_min": SUPPORT_MESSAGE_MIN,
+            "message_max": SUPPORT_MESSAGE_MAX,
+            "contact": settings.support_contact,
+        },
+        # На каких платформах сервер умеет слать пуши (настроены ключи APNs / FCM).
+        "push": push or {"ios": False, "android": False},
         "legal": {
             "privacy_url": settings.privacy_url,
             "terms_url": settings.terms_url,
@@ -119,4 +130,4 @@ async def health(request: web.Request) -> web.Response:
 async def meta(request: web.Request) -> web.Response:
     c = ctx(request)
     return ok(meta_payload(c.services.settings, c.services.settings.timezone, c.bot_username,
-                           lookup_enabled=c.services.companies.lookup_enabled))
+                           lookup_enabled=c.services.companies.lookup_enabled, push=c.services.push.platforms))

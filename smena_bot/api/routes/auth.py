@@ -271,5 +271,8 @@ async def refresh(request: web.Request) -> web.Response:
 
 @routes.delete("/api/v1/auth/session")
 async def logout(request: web.Request) -> web.Response:
-    await ctx(request).services.auth.revoke(principal(request).session_id)
+    services = ctx(request).services
+    session_id = principal(request).session_id
+    await services.auth.revoke(session_id)
+    await services.push.forget_session(session_id)   # пуши этого аккаунта на устройство больше не идут
     return no_content()
