@@ -396,6 +396,40 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX IF NOT EXISTS idx_support_messages ON support_messages(ticket_id, id);
     """,
+    # 12: центр контроля — находки автоматических проверок и журнал запусков
+    """
+    CREATE TABLE IF NOT EXISTS control_findings (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        code                TEXT NOT NULL,                 -- правило (services/control.py RULES)
+        subject             TEXT NOT NULL,                 -- объект проверки: «100:200:2027-06», id записи…
+        category            TEXT NOT NULL,
+        severity            TEXT NOT NULL CHECK (severity IN ('critical', 'warning', 'info')),
+        title               TEXT NOT NULL,
+        detail              TEXT NOT NULL DEFAULT '',
+        action              TEXT NOT NULL DEFAULT '',
+        user_ids            TEXT NOT NULL DEFAULT '',      -- затронутые пользователи через запятую
+        shift_id            INTEGER,
+        booking_id          INTEGER,
+        status              TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved', 'ignored')),
+        first_seen_at       TEXT NOT NULL,
+        last_seen_at        TEXT NOT NULL,
+        resolved_at         TEXT,
+        resolved_by         INTEGER,                       -- NULL — закрыта автоматически
+        note                TEXT NOT NULL DEFAULT '',
+        notified            INTEGER NOT NULL DEFAULT 0,    -- ушла в дайджест администраторам
+        UNIQUE (code, subject)
+    );
+    CREATE INDEX IF NOT EXISTS idx_control_status ON control_findings(status, severity);
+    CREATE TABLE IF NOT EXISTS control_runs (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        started_at          TEXT NOT NULL,
+        finished_at         TEXT NOT NULL,
+        total               INTEGER NOT NULL,
+        new                 INTEGER NOT NULL,
+        resolved            INTEGER NOT NULL,
+        failed              TEXT NOT NULL DEFAULT ''
+    );
+    """,
 ]
 
 
