@@ -34,7 +34,7 @@ class EmployerCache:
 @routes.get("/api/v1/shifts")
 async def search(request: web.Request) -> web.Response:
     c = ctx(request)
-    me = await c.services.users.get(principal(request).telegram_id)
+    me = await c.services.users.get(principal(request).user_id)
     city = request.query.get("city") or (me.city if me else "")
     if not is_supported_city(city):
         raise ApiError(400, "invalid_query", "Укажите город из Крыма, ДНР или ЛНР.")
@@ -52,12 +52,12 @@ async def search(request: web.Request) -> web.Response:
 @routes.get("/api/v1/shifts/{id}")
 async def detail(request: web.Request) -> web.Response:
     c = ctx(request)
-    telegram_id = principal(request).telegram_id
+    user_id = principal(request).user_id
     shift = await c.services.shifts.require(path_id(request))
-    owner = shift.employer_id == telegram_id
+    owner = shift.employer_id == user_id
     data = shift_json(shift, c.tz, employer=await c.services.users.get(shift.employer_id), owner=owner,
                       funding=await funding_for(c, shift) if owner else None)
-    booking = await c.services.bookings.find_for_worker(telegram_id, shift.id)
+    booking = await c.services.bookings.find_for_worker(user_id, shift.id)
     data["my_booking"] = (booking_json(booking, shift, c.tz, c.services.settings, embed_shift=False,
                                        **await booking_extras(c, booking, shift, "worker"))
                           if booking else None)

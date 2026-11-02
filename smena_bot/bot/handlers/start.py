@@ -36,6 +36,17 @@ async def show_menu(message: Message, user: User) -> None:
     await message.answer(text, reply_markup=menu_for(user))
 
 
+LINKED_TEXT = (
+    "Этот Telegram привязан к аккаунту в приложении «насмену». Смены, записи и выплаты — в приложении, "
+    "а сюда будут приходить уведомления."
+)
+
+
+async def linked_elsewhere(services: Services, telegram_id: int) -> bool:
+    owner = await services.accounts.telegram_account(telegram_id)
+    return owner is not None and owner != telegram_id
+
+
 async def cmd_start(message: Message, state: FSMContext, services: Services) -> None:
     await state.clear()
     user = await services.users.get(message.from_user.id)
@@ -44,6 +55,9 @@ async def cmd_start(message: Message, state: FSMContext, services: Services) -> 
             await message.answer("🚫 Аккаунт заблокирован. Напишите в поддержку, если это ошибка.")
             return
         await show_menu(message, user)
+        return
+    if await linked_elsewhere(services, message.from_user.id):
+        await message.answer(LINKED_TEXT, reply_markup=kb.REMOVE)
         return
     await message.answer(WELCOME, reply_markup=kb.role_kb())
 
@@ -67,6 +81,9 @@ async def cmd_cancel(message: Message, state: FSMContext, services: Services) ->
 async def choose_role(call: CallbackQuery, callback_data: kb.RoleCb, state: FSMContext, services: Services) -> None:
     if await services.users.get(call.from_user.id) is not None:
         await call.answer("Вы уже зарегистрированы", show_alert=True)
+        return
+    if await linked_elsewhere(services, call.from_user.id):
+        await call.answer(LINKED_TEXT, show_alert=True)
         return
     group = WorkerReg if callback_data.role == "worker" else EmployerReg
     await state.set_state(group.consent)

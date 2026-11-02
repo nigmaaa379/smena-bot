@@ -7,7 +7,7 @@ from ..models import Shift, User
 from ..services.container import Services
 from . import messages
 from .handlers import notifications
-from .handlers.admin import notify_admins_new_employer, safe_send
+from .handlers.admin import notify_admins_new_employer, safe_send, set_chat_resolver
 from .handlers.attendance import _rating_kb, confirm_kb, notify_no_show
 
 
@@ -15,6 +15,7 @@ class TelegramNotifier:
     def __init__(self, bot: Bot, services: Services) -> None:
         self.bot = bot
         self.services = services
+        set_chat_resolver(services.accounts.telegram_chat)
 
     async def employer_registered(self, employer: User) -> None:
         await notify_admins_new_employer(self.bot, self.services, employer)
