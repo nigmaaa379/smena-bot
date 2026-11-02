@@ -24,6 +24,7 @@ from .shifts import ShiftService
 from .tax import TaxService
 from .senders import Sender, build_sender
 from .users import UserService
+from .wallet import WalletService
 
 
 @dataclass
@@ -48,6 +49,7 @@ class Services:
     apple: AppleVerifier
     companies: CompanyService
     tax: TaxService
+    wallet: WalletService
 
     @classmethod
     def build(cls, db: Database, clock: Clock, settings: Settings,
@@ -67,6 +69,7 @@ class Services:
         if provider is None and settings.escrow_enabled:
             provider = build_provider(settings)
         escrow = EscrowService(db, clock, settings, users, shifts, bookings, provider)
+        wallet = WalletService(db, clock, settings, provider, escrow, payouts, companies)
         if senders is None:
             senders = {"email": build_sender(settings.email_sender, "email", settings),
                        "phone": build_sender(settings.sms_sender, "phone", settings)}
@@ -75,4 +78,4 @@ class Services:
                    stats=StatsService(db, clock), auth=AppAuthService(db, clock, settings, accounts),
                    escrow=escrow, accounts=accounts, otp=OtpService(db, clock, settings, senders),
                    oauth=build_oauth_providers(settings) if oauth is None else oauth,
-                   apple=apple or AppleVerifier(settings), companies=companies, tax=tax)
+                   apple=apple or AppleVerifier(settings), companies=companies, tax=tax, wallet=wallet)

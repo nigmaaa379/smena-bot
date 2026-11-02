@@ -145,6 +145,7 @@ class Payout:
     provider_payout_id: str | None = None
     payout_attempts: int = 0
     payout_error: str | None = None
+    method_id: int | None = None
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> "Payout":
@@ -156,6 +157,7 @@ class Payout:
             provider_payout_id=row["provider_payout_id"] if "provider_payout_id" in keys else None,
             payout_attempts=row["payout_attempts"] if "payout_attempts" in keys else 0,
             payout_error=row["payout_error"] if "payout_error" in keys else None,
+            method_id=row["method_id"] if "method_id" in keys else None,
         )
 
 
@@ -177,6 +179,8 @@ class Deposit:
     created_at: datetime
     paid_at: datetime | None
     settled_at: datetime | None
+    source: str = "checkout"          # checkout — страница оплаты, card — сохранённая карта, balance — баланс
+    method_id: int | None = None
 
     @property
     def total(self) -> int:
@@ -190,6 +194,8 @@ class Deposit:
             provider_payment_id=row["provider_payment_id"], provider_deal_id=row["provider_deal_id"],
             confirmation_url=row["confirmation_url"], refunded_amount=row["refunded_amount"],
             created_at=_dt(row["created_at"]), paid_at=_dt(row["paid_at"]), settled_at=_dt(row["settled_at"]),
+            source=row["source"] if "source" in row.keys() else "checkout",
+            method_id=row["method_id"] if "method_id" in row.keys() else None,
         )
 
 
