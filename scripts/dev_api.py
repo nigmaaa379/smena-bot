@@ -71,10 +71,16 @@ async def main() -> None:
     parser.add_argument("--auto-approve-as", type=int, default=None)
     parser.add_argument("--no-seed", action="store_true")
     parser.add_argument("--no-escrow", action="store_true", help="без безопасной сделки (выплаты вручную)")
+    parser.add_argument("--public-url", default=None,
+                        help="адрес API, который видит телефон (для возврата из Яндекс/VK), по умолчанию http://localhost:<port>")
+    parser.add_argument("--code", default="111111", help="код подтверждения для почты и SMS")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     settings = Settings(bot_token="dev", db_path=args.db, admin_ids=frozenset({ADMIN}), api_rate_limit=10_000,
-                        api_login_rate_limit=1_000, payment_provider="" if args.no_escrow else "fake")
+                        api_login_rate_limit=1_000, payment_provider="" if args.no_escrow else "fake",
+                        email_sender="fake", sms_sender="fake", dev_fixed_code=args.code, otp_resend_s=5,
+                        oauth_fake=1, apple_fake=1,
+                        public_url=args.public_url or f"http://localhost:{args.port}")
     db = Database(args.db)
     await db.connect()
     services = Services.build(db, Clock(settings.timezone), settings)
