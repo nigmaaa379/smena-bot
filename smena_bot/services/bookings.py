@@ -40,6 +40,8 @@ class Roster:
 
 
 class BookingService:
+    documents = None  # DocumentService — назначается в Services.build
+
     def __init__(self, db: Database, clock: Clock, settings: Settings,
                  users: UserService, shifts: ShiftService) -> None:
         self.db = db
@@ -115,6 +117,8 @@ class BookingService:
         await self.db.conn.commit()
         if cur.rowcount != 1:
             raise ConflictError("Свободных мест не осталось 😔")
+        if self.documents is not None:
+            await self.documents.safe(self.documents.on_booked, cur.lastrowid)
         return await self.require(cur.lastrowid)
 
     # --- отмены ---------------------------------------------------------------
@@ -135,6 +139,8 @@ class BookingService:
         if changed != 1:
             raise ConflictError("Эту запись уже нельзя отменить.")
         worker = await self.users.add_strike(worker_id) if late else await self.users.require(worker_id)
+        if self.documents is not None:
+            await self.documents.safe(self.documents.on_booking_cancelled, booking_id)
         return CancelResult(await self.require(booking_id), shift, late, worker)
 
     async def cancel_shift(self, employer_id: int, shift_id: int) -> list[int]:
@@ -155,6 +161,8 @@ class BookingService:
             "UPDATE bookings SET status = 'shift_cancelled', cancelled_at = ? WHERE shift_id = ? AND status = 'booked'",
             (now.isoformat(), shift_id),
         )
+        if self.documents is not None:
+            await self.documents.safe(self.documents.on_shift_cancelled, shift_id)
         return [r["worker_id"] for r in rows]
 
     # --- запросы --------------------------------------------------------------
