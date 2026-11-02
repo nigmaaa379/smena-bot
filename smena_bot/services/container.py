@@ -11,6 +11,7 @@ from .attendance import AttendanceService
 from .auth import AppAuthService
 from .bookings import BookingService
 from .companies import CompanyService
+from .documents import DocumentService
 from .escrow import EscrowService
 from .npd import NpdChecker, build_npd_checker
 from .payments import PaymentProvider, build_provider
@@ -50,6 +51,7 @@ class Services:
     companies: CompanyService
     tax: TaxService
     wallet: WalletService
+    documents: DocumentService
 
     @classmethod
     def build(cls, db: Database, clock: Clock, settings: Settings,
@@ -70,6 +72,11 @@ class Services:
             provider = build_provider(settings)
         escrow = EscrowService(db, clock, settings, users, shifts, bookings, provider)
         wallet = WalletService(db, clock, settings, provider, escrow, payouts, companies)
+        documents = DocumentService(db, clock, settings, users, companies, shifts, bookings)
+        documents.wallet = wallet
+        # Договоры, акты и счета создаются по событиям сервисов (запись, отмена, подтверждение, пополнение).
+        for service in (bookings, attendance, escrow, wallet):
+            service.documents = documents
         if senders is None:
             senders = {"email": build_sender(settings.email_sender, "email", settings),
                        "phone": build_sender(settings.sms_sender, "phone", settings)}
@@ -78,4 +85,5 @@ class Services:
                    stats=StatsService(db, clock), auth=AppAuthService(db, clock, settings, accounts),
                    escrow=escrow, accounts=accounts, otp=OtpService(db, clock, settings, senders),
                    oauth=build_oauth_providers(settings) if oauth is None else oauth,
-                   apple=apple or AppleVerifier(settings), companies=companies, tax=tax, wallet=wallet)
+                   apple=apple or AppleVerifier(settings), companies=companies, tax=tax, wallet=wallet,
+                   documents=documents)

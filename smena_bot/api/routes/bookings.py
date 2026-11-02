@@ -40,6 +40,7 @@ async def _employer_view(c: ApiContext, booking: Booking, employer_id: int) -> d
 async def book(request: web.Request) -> web.Response:
     c = ctx(request)
     worker = await current_worker(request)
+    await c.services.documents.require_offer(worker.id)
     booking = await c.services.bookings.book(worker.id, path_id(request))
     shift = await c.services.shifts.require(booking.shift_id)
     c.notify(c.notifier.shift_booked(shift, worker))

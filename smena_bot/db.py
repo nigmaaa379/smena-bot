@@ -318,6 +318,46 @@ MIGRATIONS: list[str] = [
         FROM users WHERE role = 'worker' AND deleted = 0 AND payout_bank IS NOT NULL AND payout_bank != ''
              AND length(phone) = 12;
     """,
+    # 10: документы (оферта, договор, акт, счёт) и журнал простой электронной подписи
+    """
+    CREATE TABLE IF NOT EXISTS documents (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind                TEXT NOT NULL CHECK (kind IN ('offer', 'contract', 'act', 'invoice')),
+        number              TEXT NOT NULL UNIQUE,
+        title               TEXT NOT NULL,
+        status              TEXT NOT NULL CHECK (status IN ('signed', 'awaiting', 'cancelled', 'issued', 'paid')),
+        employer_id         INTEGER,
+        worker_id           INTEGER,
+        shift_id            INTEGER,
+        booking_id          INTEGER,
+        topup_id            INTEGER,
+        amount              INTEGER NOT NULL DEFAULT 0,
+        content             TEXT NOT NULL,             -- снимок данных документа (JSON) на момент создания
+        content_hash        TEXT NOT NULL,             -- SHA-256 канонического JSON снимка
+        version             TEXT NOT NULL DEFAULT '',  -- редакция оферты
+        created_at          TEXT NOT NULL,
+        updated_at          TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_documents_employer ON documents(employer_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_documents_worker ON documents(worker_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_documents_booking ON documents(booking_id);
+    CREATE TABLE IF NOT EXISTS signatures (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        document_id         INTEGER NOT NULL REFERENCES documents(id),
+        party               TEXT NOT NULL CHECK (party IN ('worker', 'employer')),
+        user_id             INTEGER NOT NULL,
+        signer              TEXT NOT NULL,
+        method              TEXT NOT NULL,             -- offer_accept | shift_publish | booking | confirm | sign
+        channel             TEXT NOT NULL DEFAULT '',  -- app | telegram
+        auth_method         TEXT NOT NULL DEFAULT '',  -- способ входа в приложение (ключ ПЭП)
+        session_id          INTEGER,
+        ip                  TEXT NOT NULL DEFAULT '',
+        user_agent          TEXT NOT NULL DEFAULT '',
+        content_hash        TEXT NOT NULL,
+        signed_at           TEXT NOT NULL,
+        UNIQUE (document_id, party)
+    );
+    """,
 ]
 
 

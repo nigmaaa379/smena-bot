@@ -5,6 +5,7 @@ import logging
 
 from aiohttp import web
 
+from ..services.documents import SIGN_CONTEXT, SignContext
 from ..services.errors import DomainError
 from .context import PRINCIPAL, ctx
 from .responses import ApiError, error_response, unauthorized
@@ -15,7 +16,8 @@ DOMAIN_STATUS = {"not_found": 404, "forbidden": 403, "conflict": 409, "rule_viol
                  "login_denied": 403, "login_expired": 410, "payment_unavailable": 502,
                  "otp_invalid": 422, "otp_expired": 410, "method_unavailable": 503, "delivery_failed": 502,
                  "oauth_failed": 502, "apple_token_invalid": 401,
-                 "lookup_unavailable": 503, "tax_status_required": 403}
+                 "lookup_unavailable": 503, "tax_status_required": 403,
+                 "offer_required": 409}
 HTTP_CODES = {400: "bad_request", 404: "not_found", 405: "method_not_allowed", 413: "payload_too_large",
               415: "unsupported_media_type"}
 SECURITY_HEADERS = {
@@ -66,6 +68,10 @@ async def auth_middleware(request: web.Request, handler):
                 raise ApiError(429, "rate_limited", "Слишком много запросов. Подождите немного.")
             raise unauthorized("Сессия истекла. Войдите заново.")
         request[PRINCIPAL] = found
+        # Контекст для простой электронной подписи: канал, сессия, способ входа, IP, клиент.
+        SIGN_CONTEXT.set(SignContext(channel="app", session_id=found.session_id, auth_method=found.method,
+                                     ip=client_ip(request),
+                                     user_agent=request.headers.get("User-Agent", "")[:200]))
     return await handler(request)
 
 
