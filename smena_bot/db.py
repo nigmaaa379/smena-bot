@@ -6,7 +6,7 @@ import aiosqlite
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
-    id              INTEGER PRIMARY KEY,           -- Telegram user id
+    id              INTEGER PRIMARY KEY,           -- Telegram ID или id аккаунта (accounts)
     role            TEXT NOT NULL CHECK (role IN ('worker', 'employer')),
     full_name       TEXT NOT NULL,
     phone           TEXT NOT NULL,
@@ -170,6 +170,57 @@ MIGRATIONS: list[str] = [
     ALTER TABLE payouts ADD COLUMN provider_payout_id TEXT;
     ALTER TABLE payouts ADD COLUMN payout_attempts INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE payouts ADD COLUMN payout_error TEXT;
+    """,
+    # 7: аккаунты независимо от Telegram — вход по почте, SMS, Яндекс ID, VK ID, Apple; refresh-токены
+    """
+    CREATE TABLE IF NOT EXISTS accounts (
+        id              INTEGER PRIMARY KEY AUTOINCREMENT, -- id аккаунтов не из Telegram: от 2^52
+        created_at      TEXT NOT NULL
+    );
+    INSERT INTO sqlite_sequence (name, seq)
+        SELECT 'accounts', 4503599627370496
+        WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'accounts');
+    CREATE TABLE IF NOT EXISTS identities (
+        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id         INTEGER NOT NULL,              -- id аккаунта (= users.id после регистрации)
+        provider        TEXT NOT NULL CHECK (provider IN ('telegram', 'email', 'phone', 'yandex', 'vk', 'apple')),
+        subject         TEXT NOT NULL,                 -- Telegram ID, e-mail, +7…, id у провайдера
+        display         TEXT NOT NULL DEFAULT '',      -- что показать в профиле: почта, телефон, имя
+        profile         TEXT,                          -- JSON от провайдера для автозаполнения анкеты
+        created_at      TEXT NOT NULL,
+        last_login_at   TEXT,
+        UNIQUE (provider, subject)
+    );
+    CREATE INDEX IF NOT EXISTS idx_identities_user ON identities(user_id);
+    INSERT OR IGNORE INTO identities (user_id, provider, subject, created_at)
+        SELECT id, 'telegram', CAST(id AS TEXT), created_at FROM users WHERE id > 0 AND deleted = 0;
+    CREATE TABLE IF NOT EXISTS otp_challenges (
+        id              TEXT PRIMARY KEY,
+        channel         TEXT NOT NULL CHECK (channel IN ('email', 'phone')),
+        destination     TEXT NOT NULL,                 -- нормализованный адрес или номер
+        code_hash       TEXT NOT NULL,
+        attempts        INTEGER NOT NULL DEFAULT 0,
+        status          TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'consumed', 'failed')),
+        link_user_id    INTEGER,                       -- привязка к уже вошедшему аккаунту
+        created_at      TEXT NOT NULL,
+        expires_at      TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_otp_destination ON otp_challenges(destination, created_at);
+    ALTER TABLE app_logins ADD COLUMN provider TEXT NOT NULL DEFAULT 'telegram';
+    ALTER TABLE app_logins ADD COLUMN subject TEXT;
+    ALTER TABLE app_logins ADD COLUMN display TEXT NOT NULL DEFAULT '';
+    ALTER TABLE app_logins ADD COLUMN profile TEXT;
+    ALTER TABLE app_logins ADD COLUMN link_user_id INTEGER;
+    ALTER TABLE app_logins ADD COLUMN pkce_verifier TEXT;
+    ALTER TABLE app_logins ADD COLUMN completion_hash TEXT;
+    ALTER TABLE app_sessions RENAME COLUMN telegram_id TO user_id;
+    ALTER TABLE app_sessions ADD COLUMN method TEXT NOT NULL DEFAULT 'telegram';
+    ALTER TABLE app_sessions ADD COLUMN refresh_hash TEXT;
+    ALTER TABLE app_sessions ADD COLUMN prev_refresh_hash TEXT;
+    ALTER TABLE app_sessions ADD COLUMN refreshed_at TEXT;
+    ALTER TABLE app_sessions ADD COLUMN refresh_expires_at TEXT;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_app_sessions_refresh ON app_sessions(refresh_hash);
+    CREATE INDEX IF NOT EXISTS idx_app_sessions_prev ON app_sessions(prev_refresh_hash);
     """,
 ]
 
