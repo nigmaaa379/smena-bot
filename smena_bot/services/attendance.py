@@ -27,6 +27,8 @@ class AttendanceResult:
 
 
 class AttendanceService:
+    documents = None  # DocumentService — назначается в Services.build
+
     def __init__(self, db: Database, clock: Clock, settings: Settings, users: UserService,
                  shifts: ShiftService, bookings: BookingService) -> None:
         self.db = db
@@ -122,12 +124,15 @@ class AttendanceService:
         await self._complete(booking, shift)
         return await self._result(booking.id)
 
-    async def _complete(self, booking: Booking, shift: Shift) -> None:
+    async def _complete(self, booking: Booking, shift: Shift, accepted_by: str = "confirm") -> None:
         await self._transition(booking.id, ("checked_in", "checked_out"), "completed")
         await self.db.execute(
             "INSERT OR IGNORE INTO payouts (booking_id, worker_id, amount, created_at) VALUES (?, ?, ?, ?)",
             (booking.id, booking.worker_id, shift.pay, self.clock.now().isoformat()),
         )
+        if self.documents is not None:
+            # Подтверждение заказчиком — его подпись акта; молчание — приёмка по оферте.
+            await self.documents.safe(self.documents.on_completed, booking.id, accepted_by)
 
     async def auto_confirm(self) -> list[AttendanceResult]:
         """Фоновая задача: работодатель не подтвердил смену за N часов после окончания —
@@ -144,7 +149,7 @@ class AttendanceService:
             booking = await self.bookings.require(row["id"])
             shift = await self.shifts.require(booking.shift_id)
             try:
-                await self._complete(booking, shift)
+                await self._complete(booking, shift, accepted_by="auto")
             except DomainError:  # работодатель успел подтвердить параллельно
                 continue
             results.append(await self._result(booking.id))
