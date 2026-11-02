@@ -136,3 +136,102 @@ def parse_positive_int(raw: str, *, field: str, min_value: int, max_value: int) 
     if not min_value <= value <= max_value:
         raise DomainError(f"{field}: от {min_value} до {max_value}.")
     return value
+
+
+# --- Реквизиты компании ----------------------------------------------------------------
+
+_ACCOUNT_WEIGHTS = (7, 1, 3)
+
+
+def _digits(raw: str) -> str:
+    return re.sub(r"[\s-]", "", raw or "")
+
+
+def _account_sum(value: str) -> int:
+    return sum(int(d) * _ACCOUNT_WEIGHTS[i % 3] for i, d in enumerate(value))
+
+
+def account_key_ok(bik: str, account: str, *, corr: bool = False) -> bool:
+    """Контрольный ключ счёта (положение ЦБ № 579-П): 3 цифры из БИК + 20 цифр счёта, веса 7-1-3."""
+    if len(bik) != 9 or len(account) != 20 or not (bik + account).isdigit():
+        return False
+    prefix = "0" + bik[4:6] if corr else bik[-3:]
+    return _account_sum(prefix + account) % 10 == 0
+
+
+def with_account_key(bik: str, account: str, *, corr: bool = False) -> str:
+    """Проставляет верный ключ (9-я цифра) — для тестовых и демо-данных."""
+    base = account[:8] + "0" + account[9:]
+    prefix = "0" + bik[4:6] if corr else bik[-3:]
+    key = (10 - _account_sum(prefix + base) % 10) % 10 * 7 % 10
+    return base[:8] + str(key) + base[9:]
+
+
+def clean_bik(raw: str) -> str:
+    bik = _digits(raw)
+    if len(bik) != 9 or not bik.isdigit():
+        raise DomainError("БИК состоит из 9 цифр.")
+    if not bik.startswith("04"):
+        raise DomainError("БИК российского банка начинается с 04.")
+    return bik
+
+
+def clean_account(raw: str, bik: str) -> str:
+    """Расчётный счёт юрлица или ИП: 20 цифр, 407/408/406/405, ключ сходится с БИК."""
+    account = _digits(raw)
+    if len(account) != 20 or not account.isdigit():
+        raise DomainError("Расчётный счёт состоит из 20 цифр.")
+    if not account.startswith(("405", "406", "407", "408")):
+        raise DomainError("Расчётный счёт организации начинается с 405–408.")
+    if not account_key_ok(bik, account):
+        raise DomainError("Счёт не сходится с БИК: проверьте цифры счёта и БИК.")
+    return account
+
+
+def clean_corr_account(raw: str, bik: str) -> str:
+    corr = _digits(raw)
+    if len(corr) != 20 or not corr.isdigit() or not corr.startswith("30101"):
+        raise DomainError("Корр. счёт: 20 цифр, начинается с 30101.")
+    if corr[-3:] != bik[-3:] or not account_key_ok(bik, corr, corr=True):
+        raise DomainError("Корр. счёт не сходится с БИК.")
+    return corr
+
+
+def is_valid_ogrn(ogrn: str) -> bool:
+    """ОГРН (13 цифр) или ОГРНИП (15 цифр) по контрольной цифре."""
+    if not ogrn.isdigit():
+        return False
+    if len(ogrn) == 13:
+        return int(ogrn[:12]) % 11 % 10 == int(ogrn[12])
+    if len(ogrn) == 15:
+        return int(ogrn[:14]) % 13 % 10 == int(ogrn[14])
+    return False
+
+
+def clean_ogrn(raw: str, *, individual: bool) -> str:
+    ogrn = _digits(raw)
+    need, title = (15, "ОГРНИП") if individual else (13, "ОГРН")
+    if len(ogrn) != need or not ogrn.isdigit():
+        raise DomainError(f"{title} состоит из {need} цифр.")
+    if not is_valid_ogrn(ogrn):
+        raise DomainError(f"Некорректный {title}: проверьте цифры.")
+    return ogrn
+
+
+_KPP = re.compile(r"^\d{4}[\dA-Z]{2}\d{3}$")
+
+
+def clean_kpp(raw: str) -> str:
+    kpp = _digits(raw).upper()
+    if not _KPP.match(kpp):
+        raise DomainError("КПП состоит из 9 символов, например 910201001.")
+    return kpp
+
+
+def clean_text(raw: str, *, field: str, min_len: int = 2, max_len: int = 300) -> str:
+    text = " ".join((raw or "").split())
+    if len(text) < min_len:
+        raise DomainError(f"{field}: слишком коротко.")
+    if len(text) > max_len:
+        raise DomainError(f"{field}: не длиннее {max_len} символов.")
+    return text

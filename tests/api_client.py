@@ -76,3 +76,6 @@ class ApiClient:
 
     async def delete(self, path: str, **kw):
         return await self.request("DELETE", path, **kw)
+
+    async def put(self, path: str, json: Any = None, **kw):
+        return await self.request("PUT", path, json=json, **kw)
