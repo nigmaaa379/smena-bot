@@ -9,6 +9,7 @@ from .accounts import AccountService
 from .apple import AppleVerifier
 from .attendance import AttendanceService
 from .auth import AppAuthService
+from .billing import BillingService
 from .bookings import BookingService
 from .companies import CompanyService
 from .control import ControlService
@@ -26,6 +27,7 @@ from .stats import StatsService
 from .support import SupportService
 from .shifts import ShiftService
 from .tax import TaxService
+from .team import TeamService
 from .senders import Sender, build_sender
 from .users import UserService
 from .wallet import WalletService
@@ -58,6 +60,8 @@ class Services:
     push: PushService
     support: SupportService
     control: ControlService
+    team: TeamService
+    billing: BillingService
 
     @classmethod
     def build(cls, db: Database, clock: Clock, settings: Settings,
@@ -78,6 +82,11 @@ class Services:
         if provider is None and settings.escrow_enabled:
             provider = build_provider(settings)
         escrow = EscrowService(db, clock, settings, users, shifts, bookings, provider)
+        team = TeamService(db, clock, settings, users)
+        billing = BillingService(db, clock, settings, users)
+        # Своя команда и тарифы: ставки при оплате и расчёте, начисления, ранний доступ и запрет после найма.
+        bookings.team = attendance.team = escrow.team = team
+        escrow.billing = billing
         wallet = WalletService(db, clock, settings, provider, escrow, payouts, companies)
         documents = DocumentService(db, clock, settings, users, companies, shifts, bookings)
         documents.wallet = wallet
@@ -94,4 +103,6 @@ class Services:
                    oauth=build_oauth_providers(settings) if oauth is None else oauth,
                    apple=apple or AppleVerifier(settings), companies=companies, tax=tax, wallet=wallet,
                    documents=documents, push=PushService(db, clock, settings, push),
-                   support=SupportService(db, clock, settings), control=ControlService(db, clock))
+                   support=SupportService(db, clock, settings),
+                   control=ControlService(db, clock, vat_pct=settings.vat_pct),
+                   team=team, billing=billing)
