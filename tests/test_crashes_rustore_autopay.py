@@ -12,7 +12,6 @@ from smena_bot.services.payments import FakeProvider
 from smena_bot.services.push import (Device, FakePushSender, PushMessage, Result, RuStoreSender,
                                      build_push_senders)
 from smena_bot.services.wallet import credit_balance
-from tests.api_client import ApiClient
 from tests.conftest import NOW
 from tests.factories import make_employer, make_worker
 
