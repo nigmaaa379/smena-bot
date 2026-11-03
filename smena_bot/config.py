@@ -12,7 +12,7 @@ STRING_SETTINGS = (
     "invoice_recipient_inn", "invoice_recipient_kpp", "invoice_recipient_account", "invoice_recipient_bik",
     "invoice_recipient_bank", "invoice_recipient_corr", "operator_name", "operator_inn", "operator_ogrn",
     "operator_address", "pdf_font", "pdf_font_bold", "apns_key_path", "apns_key_id", "apns_team_id", "apns_topic",
-    "fcm_service_account_path", "pricing",
+    "fcm_service_account_path", "pricing", "rustore_project_id", "rustore_service_token",
 )
 INVOICE_FIELDS = ("name", "inn", "kpp", "account", "bik", "bank", "corr")
 
@@ -41,6 +41,7 @@ class Settings:
     api_rate_limit: int = 120        # запросов в минуту на сессию или IP
     api_login_rate_limit: int = 10   # новых входов в минуту на IP
     api_lookup_rate_limit: int = 20  # запросов автозаполнения по ИНН/БИК в минуту на пользователя
+    api_crash_rate_limit: int = 10   # отчётов о падениях в минуту с одного IP
     login_ttl_s: int = 300           # срок жизни входа через Telegram / Яндекс / VK
     access_ttl_min: int = 60         # срок жизни access-токена приложения
     session_ttl_days: int = 60       # срок жизни refresh-токена (продлевается при каждом обновлении)
@@ -126,6 +127,9 @@ class Settings:
     apns_team_id: str = ""
     apns_topic: str = ""             # bundle id приложения, например ru.nasmenu.app
     fcm_service_account_path: str = ""   # путь к JSON сервисного аккаунта Firebase
+    # RuStore Push — Android без сервисов Google: консоль RuStore → приложение → Push-уведомления → Проекты
+    rustore_project_id: str = ""
+    rustore_service_token: str = ""
     push_fake: int = 0               # 1 — фейковая отправка пушей для разработки
 
     @property

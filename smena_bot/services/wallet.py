@@ -245,6 +245,12 @@ async def payment_card(db: Database, user_id: int, method_id: int) -> Method:
     return Method.from_row(row)
 
 
+def pricing_title(code: str) -> str:
+    from .pricing import tariff
+
+    return tariff(code).title
+
+
 BALANCE_TITLES = {"subscription": "Оплата тарифа", "hire": "Перевод исполнителя в штат", "refund": "Возврат на баланс"}
 
 
@@ -461,6 +467,9 @@ class WalletService:
         if method.type == SBP:
             # Банк из старого профиля (бот) не должен «воскреснуть» как способ выплаты после удаления.
             await self.db.execute("UPDATE users SET payout_bank = NULL WHERE id = ?", (user_id,))
+        # Согласие на автопродление давали для этой карты — с удалением карты оно прекращается.
+        await self.db.execute("UPDATE users SET autopay_method_id = NULL WHERE id = ? AND autopay_method_id = ?",
+                              (user_id, method.id))
         if method.is_default:
             row = await self.db.fetchone(
                 "SELECT id FROM payment_methods WHERE user_id = ? AND purpose = ? AND status = 'active' "
@@ -624,6 +633,17 @@ class WalletService:
                 key=f"balance-{r['id']}", kind=r["kind"], title=r["comment"] or BALANCE_TITLES.get(r["kind"], ""),
                 amount=r["amount"], status="done", at=_dt(r["created_at"]), method_title="С баланса"
                 if r["amount"] < 0 else "На баланс"))
+        rows = await self.db.fetchall(
+            """SELECT c.*, m.title AS m_title FROM subscription_charges c
+               LEFT JOIN payment_methods m ON m.id = c.method_id
+               WHERE c.user_id = ? AND c.status IN ('succeeded', 'pending') ORDER BY c.id DESC LIMIT ?""",
+            (user_id, window))
+        for r in rows:
+            title = pricing_title(r["tariff"])
+            items.append(Transaction(
+                key=f"autopay-{r['id']}", kind="subscription", title=f"Автопродление тарифа «{title}», 30 дней",
+                amount=-r["amount"], status="done" if r["status"] == "succeeded" else "pending",
+                at=_dt(r["updated_at"]), method_title=r["m_title"] or "Картой"))
         rows = await self.db.fetchall("SELECT * FROM topups WHERE user_id = ? ORDER BY id DESC LIMIT ?",
                                       (user_id, window))
         for r in rows:
