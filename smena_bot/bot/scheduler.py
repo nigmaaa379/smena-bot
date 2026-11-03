@@ -178,7 +178,8 @@ class Scheduler:
         events = await self.services.billing.renew_due()
         for event in events:
             await safe_send(self.bot, event.user.id,
-                            messages.tariff_event(event.event, self.services.billing.subscription(event.user)))
+                            messages.tariff_event(event.event, self.services.billing.subscription(event.user),
+                                                  via=event.via, card=event.card))
             await self._pause()
         return len(events)
 
@@ -199,6 +200,7 @@ class Scheduler:
         if self._control_at is not None and self._control_at <= now < self._control_at + CONTROL_EVERY:
             return 0
         self._control_at = now
+        await self.services.crashes.prune()
         report = await self.services.control.run()
         fresh = await self.services.control.unnotified(limit=200)
         admins = self.services.settings.admin_ids

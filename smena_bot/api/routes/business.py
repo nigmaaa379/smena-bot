@@ -30,6 +30,7 @@ async def _tariffs(request: web.Request, employer, charged: int | None = None) -
                    "insurance_fee": pricing.INSURANCE_FEE},
         "current": subscription_json(c.services.billing.subscription(employer), c.tz),
         "balance": await balance_of(c.services.db, employer.id),
+        "autopay": autopay_json(await c.services.billing.autopay(employer)),
     }
     if charged is not None:
         data["charged"] = charged
@@ -57,6 +58,30 @@ async def tariff_preview(request: web.Request) -> web.Response:
     charge = await c.services.billing.preview(employer.id, code, points)
     return ok({"tariff": code, "points": points, "charge": charge,
                "balance": await balance_of(c.services.db, employer.id)})
+
+
+def autopay_json(autopay) -> dict:
+    card = autopay.card
+    return {
+        "available": autopay.available,    # тарифы и оплата картой подключены на сервере
+        "enabled": autopay.enabled,
+        "card": {"id": card.id, "title": card.title} if card else None,
+        # Порядок списания в конце периода — для подсказки в приложении.
+        "order": "balance_then_card",
+    }
+
+
+@routes.post("/api/v1/tariffs/autopay")
+async def set_autopay(request: web.Request) -> web.Response:
+    """Автопродление тарифа с привязанной карты: если на балансе не хватает — спишем с карты."""
+    c = ctx(request)
+    employer = await current_employer(request)
+    fields = Fields(await read_json(request))
+    enabled = fields.boolean("enabled")
+    method_id = fields.integer("method_id", min_value=1, max_value=2**53, required=False)
+    fields.check()
+    await c.services.billing.set_autopay(employer.id, bool(enabled), method_id)
+    return ok(await _tariffs(request, await c.services.users.require(employer.id)))
 
 
 @routes.post("/api/v1/tariff")

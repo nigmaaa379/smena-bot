@@ -3,6 +3,11 @@
 Платные тарифы оплачиваются с баланса компании (пополнение по счёту) на PERIOD_DAYS дней вперёд,
 цены тарифов — без НДС, к списанию добавляется НДС. Повышение и смена точек — сразу, с зачётом
 неиспользованного остатка текущего периода. Переход на «Старт» — с конца оплаченного периода.
+
+Автопродление с карты: компания явно включает его и выбирает привязанную карту (payment_methods).
+В конце периода сначала списываем с баланса; если не хватает — автоплатёж ЮKassa по сохранённой карте
+(без участия пользователя, payment_method_id). Сбой платёжного сервиса — повторяем в течение
+AUTOPAY_GRACE, тариф пока сохраняется; отказ банка — переход на «Старт». Удалили карту — автопродление выключено.
 """
 from __future__ import annotations
 
@@ -14,9 +19,12 @@ from ..config import Settings
 from ..db import Database
 from ..models import User
 from . import pricing
-from .errors import ConflictError, DomainError, PermissionDeniedError
+from .errors import ConflictError, DomainError, NotFoundError, PermissionDeniedError
+from .payments import CANCELLED, SUCCEEDED, PaymentError, PaymentProvider
 from .users import UserService
-from .wallet import balance_of, debit_balance
+from .wallet import Method, balance_of, debit_balance, payment_card
+
+AUTOPAY_GRACE = timedelta(hours=24)    # столько повторяем автоплатёж при сбое платёжного сервиса
 
 
 @dataclass(frozen=True)
@@ -40,16 +48,105 @@ class Subscription:
 @dataclass(frozen=True)
 class RenewalEvent:
     user: User
-    event: str          # renewed | downgraded | expired (не хватило денег)
+    event: str          # renewed | downgraded | expired (не хватило денег) | autopay_failed (карта отклонена)
     charged: int = 0
+    via: str = "balance"     # balance | card
+    card: str = ""           # «Visa •• 4242» — для текста уведомления
+
+
+@dataclass(frozen=True)
+class Autopay:
+    available: bool          # тарифы и оплата картой подключены
+    enabled: bool
+    card: Method | None
 
 
 class BillingService:
-    def __init__(self, db: Database, clock: Clock, settings: Settings, users: UserService) -> None:
+    def __init__(self, db: Database, clock: Clock, settings: Settings, users: UserService,
+                 provider: PaymentProvider | None = None) -> None:
         self.db = db
         self.clock = clock
         self.settings = settings
         self.users = users
+        self.provider = provider
+
+    # --- автопродление с карты ------------------------------------------------------------------
+    @property
+    def autopay_available(self) -> bool:
+        return self.settings.tariffs_enabled and self.settings.escrow_enabled and self.provider is not None
+
+    async def _autopay_card(self, user: User) -> Method | None:
+        if not user.autopay_method_id:
+            return None
+        try:
+            return await payment_card(self.db, user.id, user.autopay_method_id)
+        except NotFoundError:
+            return None
+
+    async def autopay(self, user: User) -> Autopay:
+        card = await self._autopay_card(user)
+        return Autopay(self.autopay_available, card is not None and self.autopay_available, card)
+
+    async def set_autopay(self, employer_id: int, enabled: bool, method_id: int | None = None) -> Autopay:
+        """Включить автопродление с выбранной карты (по умолчанию — основной) или выключить."""
+        employer = await self._employer(employer_id)
+        if not enabled:
+            await self.db.execute("UPDATE users SET autopay_method_id = NULL WHERE id = ?", (employer_id,))
+            return await self.autopay(await self.users.require(employer_id))
+        if not self.autopay_available:
+            raise DomainError("Автопродление с карты пока не подключено.")
+        if method_id is None:
+            row = await self.db.fetchone(
+                "SELECT id FROM payment_methods WHERE user_id = ? AND purpose = 'payment' AND type = 'card' "
+                "AND status = 'active' ORDER BY is_default DESC, id DESC LIMIT 1", (employer_id,))
+            if row is None:
+                raise ConflictError("Сначала привяжите карту компании в кошельке.")
+            method_id = row["id"]
+        card = await payment_card(self.db, employer.id, method_id)
+        if card.type != "card":
+            raise DomainError("Для автопродления нужна банковская карта.")
+        await self.db.execute("UPDATE users SET autopay_method_id = ? WHERE id = ?", (card.id, employer_id))
+        return await self.autopay(await self.users.require(employer_id))
+
+    async def _charge_card(self, user: User, card: Method, tariff: pricing.Tariff, amount: int) -> str:
+        """Автоплатёж за следующий период: succeeded | pending (повторим позже) | failed."""
+        now = self.clock.now()
+        period = user.tariff_until.isoformat()
+        row = await self.db.fetchone("SELECT * FROM subscription_charges WHERE user_id = ? AND period_from = ?",
+                                     (user.id, period))
+        if row is None:
+            charge_id = await self.db.execute(
+                """INSERT INTO subscription_charges (user_id, method_id, tariff, points, amount, period_from,
+                       created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (user.id, card.id, tariff.code, max(user.tariff_points, 1), amount, period, now.isoformat(),
+                 now.isoformat()))
+            row = await self.db.fetchone("SELECT * FROM subscription_charges WHERE id = ?", (charge_id,))
+        if row["status"] != "pending":
+            return row["status"]
+        try:
+            if row["payment_id"]:
+                result = await self.provider.get_payment(row["payment_id"])
+            else:
+                result = await self.provider.charge_saved_card(
+                    amount=amount, payment_method_id=card.token, idempotence_key=f"sub-{user.id}-{row['id']}",
+                    description=f"НаСмену: тариф «{tariff.title}», {pricing.PERIOD_DAYS} дней",
+                    metadata={"kind": "subscription", "user_id": str(user.id), "charge_id": str(row["id"])})
+        except PaymentError as err:
+            if now - user.tariff_until < AUTOPAY_GRACE:
+                await self._update_charge(row["id"], "pending", error=err.message)
+                return "pending"
+            await self._update_charge(row["id"], "failed", error=err.message)
+            return "failed"
+        status = ("succeeded" if result.status == SUCCEEDED else "failed" if result.status == CANCELLED
+                  or now - user.tariff_until >= AUTOPAY_GRACE else "pending")
+        await self._update_charge(row["id"], status, payment_id=result.id)
+        return status
+
+    async def _update_charge(self, charge_id: int, status: str, *, payment_id: str | None = None,
+                             error: str | None = None) -> None:
+        await self.db.execute(
+            "UPDATE subscription_charges SET status = ?, payment_id = COALESCE(?, payment_id), error = ?, "
+            "updated_at = ? WHERE id = ?", (status, payment_id, error, self.clock.now().isoformat(), charge_id))
 
     def subscription(self, user: User) -> Subscription:
         current = pricing.tariff(user.tariff)
@@ -150,13 +247,25 @@ class BillingService:
                 events.append(RenewalEvent(await self.users.require(user.id), "downgraded"))
                 continue
             charge = pricing.with_vat(current.price(max(user.tariff_points, 1)), self.settings.vat_pct)
-            if user.blocked or not await debit_balance(
-                    self.db, now.isoformat(), user.id, charge, kind="subscription",
-                    comment=f"Продление тарифа «{current.title}», 30 дней"):
+            card = await self._autopay_card(user) if self.autopay_available else None
+            via, outcome = "balance", "failed"
+            if user.blocked:
+                outcome = "failed"
+            elif await debit_balance(self.db, now.isoformat(), user.id, charge, kind="subscription",
+                                     comment=f"Продление тарифа «{current.title}», 30 дней"):
+                outcome = "succeeded"
+            elif card is not None:
+                via, outcome = "card", await self._charge_card(user, card, current, charge)
+            if outcome == "pending":
+                continue          # платёжный сервис не ответил — тариф сохраняется, повторим в следующий раз
+            if outcome != "succeeded":
                 await self._set(user.id, pricing.DEFAULT_TARIFF, 1, None)
-                events.append(RenewalEvent(await self.users.require(user.id), "expired"))
+                events.append(RenewalEvent(await self.users.require(user.id),
+                                           "autopay_failed" if via == "card" else "expired", via=via,
+                                           card=card.title if via == "card" and card else ""))
                 continue
             await self._set(user.id, current.code, user.tariff_points,
                             user.tariff_until + timedelta(days=pricing.PERIOD_DAYS))
-            events.append(RenewalEvent(await self.users.require(user.id), "renewed", charge))
+            events.append(RenewalEvent(await self.users.require(user.id), "renewed", charge, via=via,
+                                       card=card.title if via == "card" and card else ""))
         return events
