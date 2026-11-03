@@ -535,7 +535,9 @@ class ControlChecks:
                       COALESCE(b.available, 0) AS available
                FROM users u LEFT JOIN balances b ON b.user_id = u.id
                WHERE u.tariff != 'start' AND u.tariff_until IS NOT NULL AND u.tariff_until <= ?
-                 AND (u.tariff_next IS NULL OR u.tariff_next != 'start')""",
+                 AND (u.tariff_next IS NULL OR u.tariff_next != 'start')
+                 AND NOT EXISTS (SELECT 1 FROM payment_methods m WHERE m.id = u.autopay_method_id
+                                 AND m.status = 'active')""",
             ((now + timedelta(days=self.limits.tariff_renew_days)).isoformat(),))
         out = []
         for r in rows:
@@ -580,3 +582,29 @@ class ControlChecks:
             f"{'Компания' if r['role'] == 'employer' else 'Исполнитель'}, оценок: {r['rating_count']}.",
             "Прочитайте последние оценки и споры; поговорите с пользователем о причинах.", None, (r["id"],))
             for r in rows]
+
+    # --- проверки: приложения ---------------------------------------------------------------------
+
+    async def _check_app_crash(self, now: datetime) -> list[Finding]:
+        from .crashes import KIND_TITLES, frames
+
+        rows = await self.db.fetchall(
+            """SELECT id, platform, kind, title, stack, app_version, first_version, count, last_seen, user_id
+               FROM crash_reports WHERE status = 'new' AND last_seen >= ?
+               ORDER BY count DESC, id LIMIT 100""", ((now - timedelta(days=self.limits.crash_days)).isoformat(),))
+        out = []
+        for r in rows:
+            platform = "iOS" if r["platform"] == "ios" else "Android"
+            top = "; ".join(frames(r["stack"])[:3])
+            versions = r["app_version"] if r["first_version"] in ("", r["app_version"]) else (
+                f"{r['first_version']} … {r['app_version']}")
+            out.append(Finding(
+                "app_crash", str(r["id"]), f"{platform} {r['app_version'] or ''}: {r['title'][:120]}".replace("  ", " "),
+                f"{KIND_TITLES.get(r['kind'], r['kind'])}: {r['count']} раз, версии {versions or '—'}, последнее "
+                f"{r['last_seen'][:16].replace('T', ' ')}." + (f" Стек: {top[:300]}" if top else ""),
+                "Откройте отчёт в админке (GET /api/v1/admin/crashes/" + str(r["id"]) + "), исправьте и выпустите "
+                "обновление; затем отметьте «Исправлено» — если падение вернётся в новой версии, откроется снова.",
+                "critical" if r["count"] >= self.limits.crash_critical_count else None,
+                (r["user_id"],) if r["user_id"] else ()))
+        return out
+

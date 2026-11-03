@@ -53,6 +53,7 @@ class User:
     tariff_next: str | None = None     # тариф с конца оплаченного периода
     team_code: str | None = None       # код приглашения в свою команду
     instant_payouts: bool = False      # исполнитель: все выплаты — мгновенно (1%, «Надёжным» бесплатно)
+    autopay_method_id: int | None = None   # компания: карта для автопродления тарифа (None — выключено)
 
     @property
     def can_book(self) -> bool:
@@ -87,7 +88,7 @@ class User:
             tax_ogrnip=row["tax_ogrnip"],
             tax_checked_at=_dt(row["tax_checked_at"]),
             **_optional(row, tariff="start", tariff_points=1, tariff_until=None, tariff_next=None,
-                        team_code=None, instant_payouts=False),
+                        team_code=None, instant_payouts=False, autopay_method_id=None),
         )
 
 
