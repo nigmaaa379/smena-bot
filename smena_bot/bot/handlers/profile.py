@@ -8,6 +8,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from ...models import User
+from ...services import pricing
 from ...services.container import Services
 from ...services.errors import DomainError
 from .. import keyboards as kb
@@ -42,8 +43,12 @@ def profile_kb(user: User) -> InlineKeyboardMarkup:
     rows = []
     if user.is_worker:
         notify = "🔕 Выключить уведомления" if user.notify_new else "🔔 Включить уведомления"
+        instant = "⚡ Мгновенные выплаты: вкл" if user.instant_payouts else "⚡ Мгновенные выплаты: выкл"
         rows += [[_btn("📍 Сменить город", "city"), _btn(notify, "notify")],
-                 [_btn("📜 История смен", "history")]]
+                 [_btn("📜 История смен", "history"), _btn("👥 Команды и уровень", "teams")],
+                 [_btn(instant, "instant")]]
+    else:
+        rows.append([_btn("💼 Тариф", "tariff"), _btn("👥 Своя команда", "team")])
     rows.append([_btn("🗑 Удалить аккаунт", "delete")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -87,8 +92,34 @@ async def profile_action(call: CallbackQuery, callback_data: ProfileCb, services
         await call.answer()
         await call.message.answer(DELETE_WARNING, reply_markup=delete_confirm_kb())
         return
+    if action in ("tariff", "team") and user.is_employer:
+        from .team import team_text, tariff_kb, tariff_text
+
+        await call.answer()
+        if action == "tariff":
+            await call.message.answer(tariff_text(services, user), reply_markup=tariff_kb(user))
+        else:
+            text, markup = await team_text(services, user, call.bot)
+            await call.message.answer(text, reply_markup=markup, disable_web_page_preview=True)
+        return
     if not user.is_worker:
         await call.answer("Недоступно для компаний", show_alert=True)
+        return
+    if action == "teams":
+        from .team import worker_teams_text
+
+        await call.answer()
+        text, markup = await worker_teams_text(services, user)
+        await call.message.answer(text, reply_markup=markup)
+        return
+    if action == "instant":
+        await services.users.set_instant_payouts(user.id, not user.instant_payouts)
+        user = await services.users.require(user.id)
+        free = (await services.team.level(user)).instant_free
+        fee = "бесплатно для «Надёжных»" if free else f"{pricing.INSTANT_PAYOUT_PCT}% от суммы"
+        await call.answer(f"Мгновенные выплаты включены: {fee}" if user.instant_payouts
+                          else "Обычные выплаты: без удержаний, на следующий день", show_alert=True)
+        await call.message.edit_text(profile_text(user), reply_markup=profile_kb(user))
         return
     if action == "city":
         await call.answer()
