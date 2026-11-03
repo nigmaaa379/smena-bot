@@ -154,6 +154,10 @@ class UserService:
     async def set_notify(self, user_id: int, enabled: bool) -> None:
         await self.db.execute("UPDATE users SET notify_new = ? WHERE id = ?", (int(enabled), user_id))
 
+    async def set_instant_payouts(self, user_id: int, enabled: bool) -> None:
+        """Все выплаты исполнителя — мгновенно (1% за каждую, «Надёжным» бесплатно)."""
+        await self.db.execute("UPDATE users SET instant_payouts = ? WHERE id = ?", (int(enabled), user_id))
+
     async def set_payout_bank(self, user_id: int, raw: str) -> User:
         """Банк для СБП из бота или старого профиля: это же становится основным способом выплат в кошельке."""
         from .wallet import upsert_sbp
