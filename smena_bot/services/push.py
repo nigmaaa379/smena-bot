@@ -1,10 +1,13 @@
-"""Push-уведомления в приложения: APNs (iOS) и Firebase Cloud Messaging HTTP v1 (Android).
+"""Push-уведомления в приложения: APNs (iOS), Firebase Cloud Messaging HTTP v1 и RuStore Push (Android).
 
 Приложение регистрирует токен устройства (`POST /api/v1/devices`); сервер шлёт пуш вместе с сообщением
 в Telegram (см. `bot.handlers.admin.safe_send`), поэтому уведомления получают и аккаунты без Telegram.
 
 APNs — JWT ES256 по ключу .p8 (APNS_KEY_ID, APNS_TEAM_ID, APNS_KEY_PATH, APNS_TOPIC = bundle id), HTTP/2.
 FCM — OAuth 2.0 по сервисному аккаунту Firebase (FCM_SERVICE_ACCOUNT_PATH, JSON из консоли Firebase).
+RuStore Push — для Android без сервисов Google (Huawei, телефоны без GMS): API совместим с FCM v1,
+авторизация сервисным токеном проекта (RUSTORE_PROJECT_ID, RUSTORE_SERVICE_TOKEN из консоли RuStore).
+Приложение само выбирает провайдера: FCM, если есть Google Play Services, иначе RuStore (`provider`).
 PUSH_FAKE=1 — фейковый отправитель для разработки: ничего не шлёт, запоминает сообщения.
 Токены, которые платформа отвергла (приложение удалено, токен устарел), удаляются сразу."""
 from __future__ import annotations
@@ -29,6 +32,7 @@ from .errors import DomainError
 log = logging.getLogger(__name__)
 
 PLATFORMS = ("ios", "android")
+PROVIDERS = {"ios": ("apns",), "android": ("fcm", "rustore")}   # первый — по умолчанию
 ENVIRONMENTS = ("production", "sandbox")
 MAX_DEVICES_PER_USER = 10
 TIMEOUT_S = 10
@@ -39,9 +43,12 @@ APNS_TOKEN_TTL_S = 40 * 60            # Apple принимает токен до
 FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
 FCM_TOKEN_URI = "https://oauth2.googleapis.com/token"
 ANDROID_CHANNEL = "events"
+RUSTORE_URL = "https://vkpns.rustore.ru/v1/projects/{project_id}/messages:send"
+RUSTORE_MAX_BYTES = 4096              # RuStore отвергает сообщения больше 4 КБ
 
 _IOS_TOKEN = re.compile(r"^[0-9a-f]{64,200}$")
 _ANDROID_TOKEN = re.compile(r"^[A-Za-z0-9_:\-.]{20,4096}$")
+_RUSTORE_TOKEN = re.compile(r"^[A-Za-z0-9_:\-.=+/]{20,4096}$")
 _TAG = re.compile(r"<[^>]+>")
 
 # post(url, headers, body) -> (HTTP-статус, тело ответа)
@@ -73,6 +80,12 @@ class Device:
     token: str
     environment: str
     app_version: str
+    provider: str = ""
+
+    @property
+    def sender_key(self) -> str:
+        """Ключ отправителя: ios и android (APNs и FCM) или rustore."""
+        return "rustore" if self.provider == "rustore" else self.platform
 
 
 class PushSender(Protocol):
@@ -238,6 +251,46 @@ class FcmSender:
         return Result.ERROR
 
 
+# --- RuStore Push ---------------------------------------------------------------------------------------
+
+class RuStoreSender:
+    """RuStore Push API: тот же формат, что FCM HTTP v1, но авторизация — сервисным токеном проекта."""
+
+    def __init__(self, project_id: str, service_token: str, *, post: Post | None = None) -> None:
+        if not project_id or not service_token:
+            raise RuntimeError("Для RuStore Push нужны RUSTORE_PROJECT_ID и RUSTORE_SERVICE_TOKEN")
+        self.project_id = project_id
+        self.service_token = service_token
+        self._post = post or _http1_post()
+
+    def payload(self, device: Device, message: PushMessage) -> bytes:
+        body = message.body
+        while True:
+            raw = json.dumps({"message": {
+                "token": device.token,
+                "notification": {"title": message.title, "body": body},
+                "data": {k: str(v) for k, v in message.data.items()},
+                "android": {"notification": {"channel_id": ANDROID_CHANNEL}},
+            }}, ensure_ascii=False).encode()
+            if len(raw) <= RUSTORE_MAX_BYTES or not body:
+                return raw
+            body = _clip(body, max(len(body) // 2, 1)) if len(body) > 1 else ""
+
+    async def send(self, device: Device, message: PushMessage) -> Result:
+        url = RUSTORE_URL.format(project_id=self.project_id)
+        status, body = await self._post(url, {"authorization": f"Bearer {self.service_token}",
+                                              "content-type": "application/json"}, self.payload(device, message))
+        if status == 200:
+            return Result.OK
+        error = (_json_field(body, "error") or {}) if body.startswith("{") else {}
+        code = str(error.get("status", "")) if isinstance(error, dict) else ""
+        if status == 404 or code in ("NOT_FOUND", "UNREGISTERED") or (
+                status == 400 and "token" in str(error.get("message", "")).lower()):
+            return Result.INVALID
+        log.warning("RuStore Push %s: %s", status, code or body[:200])
+        return Result.ERROR
+
+
 def _http1_post() -> Post:
     async def post(url: str, headers: dict[str, str], body: bytes) -> tuple[int, str]:
         import aiohttp
@@ -275,7 +328,8 @@ class FakePushSender:
 
 def build_push_senders(settings: Settings) -> dict[str, PushSender]:
     if settings.push_fake:
-        return {"ios": FakePushSender("ios"), "android": FakePushSender("android")}
+        return {"ios": FakePushSender("ios"), "android": FakePushSender("android"),
+                "rustore": FakePushSender("rustore")}
     senders: dict[str, PushSender] = {}
     if settings.apns_key_path and settings.apns_key_id and settings.apns_team_id and settings.apns_topic:
         try:
@@ -290,6 +344,8 @@ def build_push_senders(settings: Settings) -> dict[str, PushSender]:
         except Exception:
             log.exception("FCM: сервисный аккаунт %s не загружен — пуши на Android выключены",
                           settings.fcm_service_account_path)
+    if settings.rustore_project_id and settings.rustore_service_token:
+        senders["rustore"] = RuStoreSender(settings.rustore_project_id, settings.rustore_service_token)
     return senders
 
 
@@ -305,30 +361,41 @@ class PushService:
 
     @property
     def platforms(self) -> dict[str, bool]:
-        return {p: p in self.senders for p in PLATFORMS}
+        """Куда сервер умеет слать пуши: ios (APNs), android (FCM), rustore (RuStore Push)."""
+        return {p: p in self.senders for p in (*PLATFORMS, "rustore")}
+
+    def enabled_for(self, device: Device) -> bool:
+        return device.sender_key in self.senders
 
     async def register(self, user_id: int, platform: str, token: str, *, environment: str = "production",
-                       app_version: str = "", session_id: int | None = None) -> Device:
+                       app_version: str = "", session_id: int | None = None, provider: str = "") -> Device:
         platform = (platform or "").strip().lower()
         token = (token or "").strip()
         environment = (environment or "production").strip().lower()
+        provider = (provider or "").strip().lower()
         if platform not in PLATFORMS:
             raise InvalidDevice("Платформа: ios или android.")
+        provider = provider or PROVIDERS[platform][0]
+        if provider not in PROVIDERS[platform]:
+            raise InvalidDevice(f"Провайдер пушей для {platform}: {', '.join(PROVIDERS[platform])}.")
         if platform == "ios":
             token = token.lower()
-        if not (_IOS_TOKEN if platform == "ios" else _ANDROID_TOKEN).match(token):
+        pattern = _IOS_TOKEN if platform == "ios" else _RUSTORE_TOKEN if provider == "rustore" else _ANDROID_TOKEN
+        if not pattern.match(token):
             raise InvalidDevice("Некорректный токен устройства.")
         if environment not in ENVIRONMENTS:
             raise InvalidDevice("Окружение: production или sandbox.")
         now = self.clock.now().isoformat()
         # Токен принадлежит устройству: при входе в другой аккаунт он переезжает к новому владельцу.
         await self.db.execute(
-            """INSERT INTO devices (user_id, platform, token, environment, app_version, session_id, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """INSERT INTO devices (user_id, platform, provider, token, environment, app_version, session_id,
+                   created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(token) DO UPDATE SET user_id = excluded.user_id, platform = excluded.platform,
-                   environment = excluded.environment, app_version = excluded.app_version,
-                   session_id = excluded.session_id, updated_at = excluded.updated_at""",
-            (user_id, platform, token, environment, app_version[:40], session_id, now, now))
+                   provider = excluded.provider, environment = excluded.environment,
+                   app_version = excluded.app_version, session_id = excluded.session_id,
+                   updated_at = excluded.updated_at""",
+            (user_id, platform, provider, token, environment, app_version[:40], session_id, now, now))
         await self.db.execute(
             """DELETE FROM devices WHERE user_id = ? AND id NOT IN (
                    SELECT id FROM devices WHERE user_id = ? ORDER BY updated_at DESC, id DESC LIMIT ?)""",
@@ -356,7 +423,7 @@ class PushService:
         """Отправить пуш на все устройства пользователя. Возвращает, сколько доставлено платформе."""
         if not self.senders:
             return 0
-        targets = [(d, self.senders[d.platform]) for d in await self.devices(user_id) if d.platform in self.senders]
+        targets = [(d, self.senders[d.sender_key]) for d in await self.devices(user_id) if self.enabled_for(d)]
         if not targets:
             return 0
         results = await asyncio.gather(*(self._send_one(sender, d, message) for d, sender in targets))
@@ -378,5 +445,7 @@ class PushService:
 
 
 def _device(row) -> Device:
+    provider = row["provider"] if "provider" in row.keys() else ""
     return Device(id=row["id"], user_id=row["user_id"], platform=row["platform"], token=row["token"],
-                  environment=row["environment"], app_version=row["app_version"])
+                  environment=row["environment"], app_version=row["app_version"],
+                  provider=provider or PROVIDERS.get(row["platform"], ("",))[0])

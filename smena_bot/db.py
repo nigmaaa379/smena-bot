@@ -494,6 +494,47 @@ MIGRATIONS: list[str] = [
     ALTER TABLE balance_entries_new RENAME TO balance_entries;
     CREATE INDEX IF NOT EXISTS idx_balance_entries_user ON balance_entries(user_id, id);
     """,
+    # свои отчёты о падениях приложений, RuStore Push (провайдер токена), автопродление тарифа с карты
+    """
+    CREATE TABLE IF NOT EXISTS crash_reports (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        signature           TEXT NOT NULL UNIQUE,      -- группа одинаковых падений
+        platform            TEXT NOT NULL CHECK (platform IN ('ios', 'android')),
+        kind                TEXT NOT NULL CHECK (kind IN ('crash', 'anr', 'native', 'hang')),
+        title               TEXT NOT NULL,             -- тип исключения или причина
+        message             TEXT NOT NULL DEFAULT '',
+        stack               TEXT NOT NULL DEFAULT '',  -- последний пример стека
+        app_version         TEXT NOT NULL DEFAULT '',  -- версия последнего падения
+        first_version       TEXT NOT NULL DEFAULT '',
+        os_version          TEXT NOT NULL DEFAULT '',
+        device              TEXT NOT NULL DEFAULT '',
+        user_id             INTEGER,                   -- последний пострадавший (если вошёл)
+        count               INTEGER NOT NULL DEFAULT 1,
+        status              TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'resolved', 'ignored')),
+        resolved_version    TEXT,
+        first_seen          TEXT NOT NULL,
+        last_seen           TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_crash_status ON crash_reports(status, last_seen);
+    ALTER TABLE devices ADD COLUMN provider TEXT NOT NULL DEFAULT '';   -- apns | fcm | rustore
+    UPDATE devices SET provider = CASE platform WHEN 'ios' THEN 'apns' ELSE 'fcm' END;
+    ALTER TABLE users ADD COLUMN autopay_method_id INTEGER;            -- карта для автопродления тарифа
+    CREATE TABLE IF NOT EXISTS subscription_charges (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id             INTEGER NOT NULL REFERENCES users(id),
+        method_id           INTEGER REFERENCES payment_methods(id),
+        tariff              TEXT NOT NULL,
+        points              INTEGER NOT NULL DEFAULT 1,
+        amount              INTEGER NOT NULL CHECK (amount > 0),       -- ₽ с НДС
+        period_from         TEXT NOT NULL,                             -- оплачиваемый период начинается с
+        payment_id          TEXT,
+        status              TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'succeeded', 'failed')),
+        error               TEXT,
+        created_at          TEXT NOT NULL,
+        updated_at          TEXT NOT NULL,
+        UNIQUE (user_id, period_from)
+    );
+    """,
 ]
 
 
