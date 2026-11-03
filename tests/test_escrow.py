@@ -92,7 +92,7 @@ async def test_funding_rules(services, provider, world, clock):
 async def test_fee_is_added_on_top(db, clock, world, services, provider):
     fee_services = Services.build(db, clock, replace(services.settings, escrow_fee_pct=7), provider=provider)
     shift = await make_shift(fee_services, start=START, pay=2500, slots=3)
-    quote = fee_services.escrow.quote(shift)
+    quote = await fee_services.escrow.quote(shift)
     assert (quote.amount, quote.fee, quote.total) == (7500, 525, 8025)
 
 
@@ -257,7 +257,7 @@ async def test_sync_pending_funds_or_cancels(services, provider, world, clock):
 
 
 async def test_escrow_disabled_keeps_old_flow(db, clock):
-    services = Services.build(db, clock, Settings(bot_token="42:TEST", npd_check="fake"))
+    services = Services.build(db, clock, Settings(bot_token="42:TEST", npd_check="fake", pricing="flat"))
     assert not services.escrow.enabled
     await make_employer(services, user_id=EMPLOYER)
     await make_worker(services, user_id=WORKER)

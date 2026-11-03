@@ -9,6 +9,22 @@ def _dt(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
 
 
+def _optional(row: Mapping[str, Any], **defaults: Any) -> dict[str, Any]:
+    """Колонки поздних миграций: в старых выборках их может не быть."""
+    keys = row.keys()
+    result = {}
+    for name, default in defaults.items():
+        if name not in keys:
+            result[name] = default
+        elif isinstance(default, bool):
+            result[name] = bool(row[name])
+        elif name.endswith("_at") or name.endswith("_until"):
+            result[name] = _dt(row[name])
+        else:
+            result[name] = row[name] if row[name] is not None or default is None else default
+    return result
+
+
 @dataclass(frozen=True)
 class User:
     id: int
@@ -31,6 +47,13 @@ class User:
     tax_form: str | None = None
     tax_ogrnip: str | None = None
     tax_checked_at: datetime | None = None
+    tariff: str = "start"              # тариф компании: start | business | network
+    tariff_points: int = 1             # точек на тарифе «Бизнес»
+    tariff_until: datetime | None = None
+    tariff_next: str | None = None     # тариф с конца оплаченного периода
+    team_code: str | None = None       # код приглашения в свою команду
+    instant_payouts: bool = False      # исполнитель: все выплаты — мгновенно (1%, «Надёжным» бесплатно)
+    autopay_method_id: int | None = None   # компания: карта для автопродления тарифа (None — выключено)
 
     @property
     def can_book(self) -> bool:
@@ -64,6 +87,8 @@ class User:
             payout_bank=row["payout_bank"], tax_status=row["tax_status"], tax_form=row["tax_form"],
             tax_ogrnip=row["tax_ogrnip"],
             tax_checked_at=_dt(row["tax_checked_at"]),
+            **_optional(row, tariff="start", tariff_points=1, tariff_until=None, tariff_next=None,
+                        team_code=None, instant_payouts=False, autopay_method_id=None),
         )
 
 
@@ -87,6 +112,11 @@ class Shift:
     checkin_code: str = ""
     funded: bool = False  # фонд оплаты внесён работодателем (безопасная сделка)
     booked: int = 0  # количество активных записей (заполняется запросом)
+    audience: str = "all"      # all — всем, team — только своей команде
+    guarantee: bool = False    # гарантия выхода: замена при поздней отмене или невыходе
+    urgent: bool = False       # «Срочно»: наверху ленты, рассылка всем сразу
+    insurance: bool = False    # страховка от несчастного случая для каждого исполнителя
+    published_at: datetime | None = None
 
     @property
     def free_slots(self) -> int:
@@ -108,6 +138,7 @@ class Shift:
             checkin_code=row["checkin_code"] if "checkin_code" in keys else "",
             funded=bool(row["funded"]) if "funded" in keys else False,
             booked=row["booked"] if "booked" in keys else 0,
+            **_optional(row, audience="all", guarantee=False, urgent=False, insurance=False, published_at=None),
         )
 
 
@@ -146,6 +177,14 @@ class Payout:
     payout_attempts: int = 0
     payout_error: str | None = None
     method_id: int | None = None
+    instant: bool = False          # мгновенная выплата
+    instant_fee: int = 0           # удержано за мгновенную выплату, ₽
+    available_at: datetime | None = None  # обычная выплата уходит не раньше
+
+    @property
+    def net(self) -> int:
+        """Сколько придёт исполнителю."""
+        return self.amount - self.instant_fee
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> "Payout":
@@ -158,6 +197,7 @@ class Payout:
             payout_attempts=row["payout_attempts"] if "payout_attempts" in keys else 0,
             payout_error=row["payout_error"] if "payout_error" in keys else None,
             method_id=row["method_id"] if "method_id" in keys else None,
+            **_optional(row, instant=False, instant_fee=0, available_at=None),
         )
 
 
@@ -181,6 +221,8 @@ class Deposit:
     settled_at: datetime | None
     source: str = "checkout"          # checkout — страница оплаты, card — сохранённая карта, balance — баланс
     method_id: int | None = None
+    rates: str | None = None          # JSON ставок на момент оплаты (services/pricing.Rates)
+    fee_charged: int | None = None    # фактическая выручка сервиса после расчёта по смене
 
     @property
     def total(self) -> int:
@@ -196,6 +238,7 @@ class Deposit:
             created_at=_dt(row["created_at"]), paid_at=_dt(row["paid_at"]), settled_at=_dt(row["settled_at"]),
             source=row["source"] if "source" in row.keys() else "checkout",
             method_id=row["method_id"] if "method_id" in row.keys() else None,
+            **_optional(row, rates=None, fee_charged=None),
         )
 
 

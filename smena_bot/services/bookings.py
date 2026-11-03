@@ -17,6 +17,20 @@ COUNTED = ACTIVE + ("completed",)                            # занимает 
 _IN_ACTIVE = "(" + ", ".join(f"'{s}'" for s in ACTIVE) + ")"
 _IN_COUNTED = "(" + ", ".join(f"'{s}'" for s in COUNTED) + ")"
 MIN_BOOK_BEFORE = timedelta(minutes=30)  # записаться можно не позже чем за 30 минут до начала
+REPLACE_AFTER_START = timedelta(hours=2)  # гарантия выхода: замену можно взять до 2 ч после начала…
+REPLACE_MIN_LEFT = timedelta(hours=1)     # …если до конца смены остаётся хотя бы час
+
+
+def booking_open(shift: Shift, now) -> bool:
+    """Открыта ли запись на смену. С гарантией выхода — и после начала, чтобы закрыть невыход заменой."""
+    if shift.guarantee:
+        return now < min(shift.starts_at + REPLACE_AFTER_START, shift.ends_at - REPLACE_MIN_LEFT)
+    return shift.starts_at - now >= MIN_BOOK_BEFORE
+
+
+def attendance_anchor(shift: Shift, booking: Booking):
+    """От чего считать окно отметки и невыход: начало смены, а для замены, взятой после начала, — момент записи."""
+    return max(shift.starts_at, booking.created_at)
 
 
 @dataclass(frozen=True)
@@ -41,6 +55,7 @@ class Roster:
 
 class BookingService:
     documents = None  # DocumentService — назначается в Services.build
+    team = None       # TeamService — своя команда, ранний доступ, перевод в штат
 
     def __init__(self, db: Database, clock: Clock, settings: Settings,
                  users: UserService, shifts: ShiftService) -> None:
@@ -88,10 +103,12 @@ class BookingService:
             raise ConflictError("Смена отменена работодателем.")
         if self.settings.funding_required and not shift.funded:
             raise ConflictError("Работодатель ещё не оплатил смену — запись откроется после оплаты.")
-        if shift.starts_at - now < MIN_BOOK_BEFORE:
+        if not booking_open(shift, now):
             raise ConflictError("Запись на эту смену уже закрыта.")
         if shift.employer_id == worker_id:
             raise DomainError("Нельзя записаться на собственную смену.")
+        if self.team is not None:
+            await self.team.check_can_book(worker, shift)
         duplicate = await self.db.fetchone(
             f"SELECT 1 FROM bookings WHERE shift_id = ? AND worker_id = ? AND status IN {_IN_COUNTED}",
             (shift_id, worker_id),

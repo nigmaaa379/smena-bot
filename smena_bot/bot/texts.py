@@ -106,11 +106,26 @@ def fmt_money(value: int) -> str:
     return f"{value:,}".replace(",", " ") + " ₽"
 
 
-def shift_card(shift, *, employer=None, show_slots: bool = True) -> str:
+def shift_badges(shift) -> str:
+    badges = []
+    if getattr(shift, "urgent", False):
+        badges.append("🔥 Срочно")
+    if getattr(shift, "audience", "all") == "team":
+        badges.append("👥 Для своей команды")
+    if getattr(shift, "guarantee", False):
+        badges.append("🛟 Гарантия выхода")
+    if getattr(shift, "insurance", False):
+        badges.append("🩺 Страховка НС")
+    return " · ".join(badges)
+
+
+def shift_card(shift, *, employer=None, show_slots: bool = True, badges: bool = True) -> str:
     from ..categories import category_title
 
-    lines = [
-        f"<b>{h(shift.title)}</b>",
+    lines = [f"<b>{h(shift.title)}</b>"]
+    if badges and shift_badges(shift):
+        lines.append(shift_badges(shift))
+    lines += [
         category_title(shift.category),
         f"🗓 {fmt_dt_range(shift.starts_at, shift.ends_at)} · {shift.hours:g} ч",
         f"💰 {fmt_money(shift.pay)} за смену",

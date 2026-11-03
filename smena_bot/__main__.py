@@ -33,6 +33,7 @@ ADMIN_COMMANDS = USER_COMMANDS + [
     BotCommand(command="payouts", description="Начисления к выплате"),
     BotCommand(command="payouts_csv", description="Реестр выплат CSV"),
     BotCommand(command="stats", description="Статистика"),
+    BotCommand(command="control", description="Центр контроля"),
 ]
 
 

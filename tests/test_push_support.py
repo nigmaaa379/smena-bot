@@ -72,7 +72,8 @@ async def test_register_devices_validation_and_moves(api, services, fake_push):
     status, body, _ = await api.post("/api/v1/devices", {"platform": "ios", "token": IOS_TOKEN.upper(),
                                                          "environment": "sandbox", "app_version": "1.4 (12)"},
                                      token=worker)
-    assert status == 200 and body["data"] == {"platform": "ios", "environment": "sandbox", "push_enabled": True}
+    assert status == 200 and body["data"] == {"platform": "ios", "provider": "apns", "environment": "sandbox",
+                                              "push_enabled": True}
     status, _, _ = await api.post("/api/v1/devices", {"platform": "android", "token": ANDROID_TOKEN}, token=worker)
     assert status == 200
     devices = await services.push.devices(WORKER)
@@ -109,14 +110,14 @@ async def test_logout_and_account_deletion_forget_devices(api, services):
 
 async def test_meta_reports_push_platforms(api):
     _, body, _ = await api.get("/api/v1/meta")
-    assert body["data"]["push"] == {"ios": True, "android": True}
+    assert body["data"]["push"] == {"ios": True, "android": True, "rustore": False}
     assert [t["code"] for t in body["data"]["support"]["topics"]][0] == "payment"
     assert body["data"]["support"]["message_min"] == 10
 
 
 async def test_without_keys_push_is_off(db, clock, settings):
     services = Services.build(db, clock, settings)
-    assert services.push.platforms == {"ios": False, "android": False}
+    assert services.push.platforms == {"ios": False, "android": False, "rustore": False}
     assert await services.push.send(WORKER, PushMessage("a", "b")) == 0
 
 

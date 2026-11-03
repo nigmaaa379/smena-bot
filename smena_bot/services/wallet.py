@@ -133,7 +133,7 @@ class Destination:
 @dataclass(frozen=True)
 class Transaction:
     key: str                # уникален в пределах истории пользователя: payout-12, shift-5, refund-5, topup-3
-    kind: str               # payout | shift_payment | refund | topup
+    kind: str               # payout | shift_payment | refund | topup | subscription | hire
     title: str
     amount: int             # со знаком: + пришло, − ушло
     status: str             # pending | held | done | failed | cancelled
@@ -243,6 +243,15 @@ async def payment_card(db: Database, user_id: int, method_id: int) -> Method:
     if row is None or not row["token"]:
         raise NotFoundError("Карта не найдена. Привяжите её заново в кошельке.")
     return Method.from_row(row)
+
+
+def pricing_title(code: str) -> str:
+    from .pricing import tariff
+
+    return tariff(code).title
+
+
+BALANCE_TITLES = {"subscription": "Оплата тарифа", "hire": "Перевод исполнителя в штат", "refund": "Возврат на баланс"}
 
 
 # --- сервис ----------------------------------------------------------------------------------
@@ -458,6 +467,9 @@ class WalletService:
         if method.type == SBP:
             # Банк из старого профиля (бот) не должен «воскреснуть» как способ выплаты после удаления.
             await self.db.execute("UPDATE users SET payout_bank = NULL WHERE id = ?", (user_id,))
+        # Согласие на автопродление давали для этой карты — с удалением карты оно прекращается.
+        await self.db.execute("UPDATE users SET autopay_method_id = NULL WHERE id = ? AND autopay_method_id = ?",
+                              (user_id, method.id))
         if method.is_default:
             row = await self.db.fetchone(
                 "SELECT id FROM payment_methods WHERE user_id = ? AND purpose = ? AND status = 'active' "
@@ -586,7 +598,8 @@ class WalletService:
             else:
                 status = "failed" if r["payout_error"] else "pending"
             items.append(Transaction(
-                key=f"payout-{r['id']}", kind="payout", title=f"Оплата смены «{r['s_title']}»", amount=r["amount"],
+                key=f"payout-{r['id']}", kind="payout", title=f"Оплата смены «{r['s_title']}»"
+                + (" · мгновенно" if r["instant"] else ""), amount=r["amount"] - r["instant_fee"],
                 status=status, at=_dt(r["paid_at"] or r["created_at"]), shift_id=r["s_id"],
                 method_title=r["m_title"], error=r["payout_error"] if status == "failed" else None))
         return items
@@ -610,6 +623,27 @@ class WalletService:
                     key=f"refund-{r['id']}", kind="refund", title=f"Возврат остатка по смене «{r['s_title']}»",
                     amount=r["refunded_amount"], status="done", at=_dt(r["settled_at"]), shift_id=r["shift_id"],
                     method_title="На баланс" if source == "balance" else "На карту"))
+        # Тариф и перевод в штат — списания с баланса; возврат платы за непринятое предложение — тоже.
+        rows = await self.db.fetchall(
+            """SELECT * FROM balance_entries WHERE user_id = ?
+                 AND (kind IN ('subscription', 'hire') OR (kind = 'refund' AND shift_id IS NULL))
+               ORDER BY id DESC LIMIT ?""", (user_id, window))
+        for r in rows:
+            items.append(Transaction(
+                key=f"balance-{r['id']}", kind=r["kind"], title=r["comment"] or BALANCE_TITLES.get(r["kind"], ""),
+                amount=r["amount"], status="done", at=_dt(r["created_at"]), method_title="С баланса"
+                if r["amount"] < 0 else "На баланс"))
+        rows = await self.db.fetchall(
+            """SELECT c.*, m.title AS m_title FROM subscription_charges c
+               LEFT JOIN payment_methods m ON m.id = c.method_id
+               WHERE c.user_id = ? AND c.status IN ('succeeded', 'pending') ORDER BY c.id DESC LIMIT ?""",
+            (user_id, window))
+        for r in rows:
+            title = pricing_title(r["tariff"])
+            items.append(Transaction(
+                key=f"autopay-{r['id']}", kind="subscription", title=f"Автопродление тарифа «{title}», 30 дней",
+                amount=-r["amount"], status="done" if r["status"] == "succeeded" else "pending",
+                at=_dt(r["updated_at"]), method_title=r["m_title"] or "Картой"))
         rows = await self.db.fetchall("SELECT * FROM topups WHERE user_id = ? ORDER BY id DESC LIMIT ?",
                                       (user_id, window))
         for r in rows:
