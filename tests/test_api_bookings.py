@@ -28,7 +28,7 @@ async def test_book_shift(world):
     assert status == 201
     booking = body["data"]
     assert booking["status"] == "booked" and booking["rated"] is False
-    assert booking["employer_phone"] == "+79787654321"
+    assert "employer_phone" not in booking and booking["contacts_open_at"]  # до первой смены скрыт
     assert booking["shift"]["free_slots"] == 0 and booking["shift"]["employer"]["name"] == "ООО Ромашка"
     assert api.notifier.names() == ["shift_booked"]
     status, body, _ = await api.post(f"/api/v1/shifts/{shift.id}/bookings", token=tokens[WORKER])

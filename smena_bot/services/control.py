@@ -30,10 +30,11 @@ __all__ = ["CATEGORIES", "RULES", "SEVERITIES", "STATUSES", "ControlService", "F
 log = logging.getLogger(__name__)
 
 class ControlService(ControlChecks):
-    def __init__(self, db: Database, clock: Clock, limits: Limits | None = None) -> None:
+    def __init__(self, db: Database, clock: Clock, limits: Limits | None = None, vat_pct: int = 22) -> None:
         self.db = db
         self.clock = clock
         self.limits = limits or Limits()
+        self.vat_pct = vat_pct
         self.checks: dict[str, Callable[[datetime], Awaitable[list[Finding]]]] = {
             r.code: getattr(self, f"_check_{r.code}") for r in RULES}
 
@@ -251,8 +252,15 @@ class ControlService(ControlChecks):
             return (row[0] or 0) if row else 0
 
         gmv = await scalar("SELECT SUM(amount) FROM payouts WHERE created_at >= ?", (since,))
-        fee = await scalar("SELECT SUM(fee) FROM escrow_deposits WHERE status IN ('succeeded', 'settled') "
-                           "AND paid_at >= ?", (since,))
+        # после расчёта смены в fee_charged — фактическая выручка (тариф мог снизиться до «Своей команды»)
+        fee = await scalar("SELECT SUM(COALESCE(fee_charged, fee)) FROM escrow_deposits "
+                           "WHERE status IN ('succeeded', 'settled') AND paid_at >= ?", (since,))
+        subscriptions = -await scalar(
+            "SELECT SUM(amount) FROM balance_entries WHERE kind = 'subscription' AND created_at >= ?", (since,))
+        hires = await scalar(
+            "SELECT SUM(fee) FROM staff_transfers WHERE status = 'accepted' AND decided_at >= ?", (since,))
+        instant = await scalar("SELECT SUM(instant_fee) FROM payouts WHERE created_at >= ?", (since,))
+        revenue = fee + subscriptions + hires + instant
         active = """SELECT COUNT(DISTINCT {col}) FROM bookings b JOIN shifts s ON s.id = b.shift_id
                     WHERE b.status = 'completed' AND s.starts_at >= ? AND s.starts_at < ?"""
         employers = await scalar(active.format(col="s.employer_id"), (since, ts))
@@ -297,6 +305,11 @@ class ControlService(ControlChecks):
             kpi("gmv", "Оборот (выплаты исполнителям)", gmv, "₽", None, None, f"Начислено за {days} дней."),
             kpi("commission", "Комиссия сервиса", fee, "₽", None, None, "По оплаченным депозитам."),
             kpi("take_rate", "Доля комиссии", pct(fee, gmv), "%", None, None, "Комиссия / оборот."),
+            kpi("subscriptions", "Подписки", subscriptions, "₽", None, None, "Списано за тарифы «Бизнес» и «Сеть»."),
+            kpi("hire_fees", "Переводы в штат", hires, "₽", None, None, "Плата за принятые предложения."),
+            kpi("instant_fees", "Мгновенные выплаты", instant, "₽", None, None, "Комиссия 1% с ускоренных выплат."),
+            kpi("revenue", "Выручка сервиса", revenue, "₽", None, None,
+                "Комиссия + подписки + переводы в штат + мгновенные выплаты."),
             kpi("active_employers", "Активных компаний", employers, "", None, None, "С выполненной сменой."),
             kpi("active_workers", "Активных исполнителей", workers, "", None, None, "С выполненной сменой."),
             kpi("repeat_share", "Повторные пары", pct(repeat, done), "%", None, None,

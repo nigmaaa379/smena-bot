@@ -12,7 +12,7 @@ STRING_SETTINGS = (
     "invoice_recipient_inn", "invoice_recipient_kpp", "invoice_recipient_account", "invoice_recipient_bik",
     "invoice_recipient_bank", "invoice_recipient_corr", "operator_name", "operator_inn", "operator_ogrn",
     "operator_address", "pdf_font", "pdf_font_bold", "apns_key_path", "apns_key_id", "apns_team_id", "apns_topic",
-    "fcm_service_account_path",
+    "fcm_service_account_path", "pricing", "rustore_project_id", "rustore_service_token",
 )
 INVOICE_FIELDS = ("name", "inn", "kpp", "account", "bik", "bank", "corr")
 
@@ -41,6 +41,7 @@ class Settings:
     api_rate_limit: int = 120        # запросов в минуту на сессию или IP
     api_login_rate_limit: int = 10   # новых входов в минуту на IP
     api_lookup_rate_limit: int = 20  # запросов автозаполнения по ИНН/БИК в минуту на пользователя
+    api_crash_rate_limit: int = 10   # отчётов о падениях в минуту с одного IP
     login_ttl_s: int = 300           # срок жизни входа через Telegram / Яндекс / VK
     access_ttl_min: int = 60         # срок жизни access-токена приложения
     session_ttl_days: int = 60       # срок жизни refresh-токена (продлевается при каждом обновлении)
@@ -83,7 +84,12 @@ class Settings:
     # Безопасная сделка: работодатель заранее оплачивает смену, деньги у платёжного партнёра.
     payment_provider: str = ""       # "" — выключено (выплаты вручную), "fake" — разработка, "yookassa"
     escrow_required: int = 1         # 1 — смену видят исполнители только после оплаты
-    escrow_fee_pct: int = 0          # комиссия сервиса сверх фонда оплаты, %
+    escrow_fee_pct: int = 0          # только PRICING=flat: одна комиссия сверх фонда оплаты, %
+    pricing: str = "tariffs"         # "tariffs" — тарифы Старт/Бизнес/Сеть (services/pricing.py), "flat" — escrow_fee_pct
+    vat_pct: int = 22                # НДС на услуги сервиса, начисляется сверх цен тарифов
+    payout_delay_h: int = 24         # обычная выплата — через N часов после начисления; мгновенная — сразу за 1%
+    early_access_min: int = 15       # первые N минут смену видят только своя команда и «Надёжные»
+    hire_offer_days: int = 7         # предложение перейти в штат действует N дней
     dispute_window_h: int = 72       # исполнитель может открыть спор N часов после конца смены
     payout_max_attempts: int = 3     # после N неудачных автоматических выплат — вручную админом
     yookassa_shop_id: str = ""
@@ -121,6 +127,9 @@ class Settings:
     apns_team_id: str = ""
     apns_topic: str = ""             # bundle id приложения, например ru.nasmenu.app
     fcm_service_account_path: str = ""   # путь к JSON сервисного аккаунта Firebase
+    # RuStore Push — Android без сервисов Google: консоль RuStore → приложение → Push-уведомления → Проекты
+    rustore_project_id: str = ""
+    rustore_service_token: str = ""
     push_fake: int = 0               # 1 — фейковая отправка пушей для разработки
 
     @property
@@ -142,6 +151,11 @@ class Settings:
     @property
     def apple_audience_set(self) -> frozenset[str]:
         return frozenset(a.strip() for a in self.apple_audiences.split(",") if a.strip())
+
+    @property
+    def tariffs_enabled(self) -> bool:
+        """Тарифы и платные опции (иначе — одна комиссия escrow_fee_pct, как раньше)."""
+        return self.pricing == "tariffs"
 
     @property
     def escrow_enabled(self) -> bool:
@@ -208,6 +222,8 @@ class Settings:
             raise RuntimeError("Для EMAIL_SENDER=smtp нужны SMTP_HOST и SMTP_FROM")
         if sms_sender == "smsru" and not rules.get("smsru_api_id"):
             raise RuntimeError("Для SMS_SENDER=smsru нужен SMSRU_API_ID")
+        if rules.get("pricing", "tariffs") not in ("tariffs", "flat"):
+            raise RuntimeError("PRICING: tariffs или flat")
         if rules.get("npd_check", "fns") not in ("fns", "fake"):
             raise RuntimeError("NPD_CHECK: fns или fake")
         if rules.get("dev_fixed_code") and "fake" not in (email_sender, sms_sender):

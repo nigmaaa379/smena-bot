@@ -430,6 +430,111 @@ MIGRATIONS: list[str] = [
         failed              TEXT NOT NULL DEFAULT ''
     );
     """,
+    # 13: бизнес-модель — тарифы компаний, своя команда, опции смен, мгновенные выплаты, перевод в штат
+    """
+    ALTER TABLE users ADD COLUMN tariff TEXT NOT NULL DEFAULT 'start';
+    ALTER TABLE users ADD COLUMN tariff_points INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE users ADD COLUMN tariff_until TEXT;              -- оплачено до (платные тарифы)
+    ALTER TABLE users ADD COLUMN tariff_next TEXT;               -- переход с конца периода: 'start' и т.п.
+    ALTER TABLE users ADD COLUMN team_code TEXT;                 -- код приглашения в свою команду
+    ALTER TABLE users ADD COLUMN instant_payouts INTEGER NOT NULL DEFAULT 0;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_team_code ON users(team_code) WHERE team_code IS NOT NULL;
+    ALTER TABLE shifts ADD COLUMN audience TEXT NOT NULL DEFAULT 'all' CHECK (audience IN ('all', 'team'));
+    ALTER TABLE shifts ADD COLUMN guarantee INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE shifts ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE shifts ADD COLUMN insurance INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE shifts ADD COLUMN published_at TEXT;             -- смену стало видно исполнителям
+    ALTER TABLE shifts ADD COLUMN rest_notified INTEGER NOT NULL DEFAULT 1;  -- 0 — ждёт второй волны рассылки
+    ALTER TABLE escrow_deposits ADD COLUMN rates TEXT;           -- ставки на момент оплаты (JSON)
+    ALTER TABLE escrow_deposits ADD COLUMN fee_charged INTEGER;  -- фактическая выручка сервиса после расчёта
+    ALTER TABLE payouts ADD COLUMN instant INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE payouts ADD COLUMN instant_fee INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE payouts ADD COLUMN available_at TEXT;            -- обычная выплата уходит не раньше этого времени
+    UPDATE shifts SET published_at = created_at WHERE published_at IS NULL;
+    CREATE TABLE IF NOT EXISTS team_members (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        employer_id         INTEGER NOT NULL REFERENCES users(id),
+        worker_id           INTEGER NOT NULL REFERENCES users(id),
+        source              TEXT NOT NULL CHECK (source IN ('invite', 'platform', 'auto')),
+        status              TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'removed', 'hired')),
+        created_at          TEXT NOT NULL,
+        updated_at          TEXT NOT NULL,
+        UNIQUE (employer_id, worker_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_team_worker ON team_members(worker_id, status);
+    CREATE TABLE IF NOT EXISTS staff_transfers (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        employer_id         INTEGER NOT NULL REFERENCES users(id),
+        worker_id           INTEGER NOT NULL REFERENCES users(id),
+        fee                 INTEGER NOT NULL DEFAULT 0,          -- ₽ с НДС, списано с баланса при предложении
+        hours               REAL NOT NULL DEFAULT 0,             -- часов пары на момент предложения
+        message             TEXT NOT NULL DEFAULT '',
+        status              TEXT NOT NULL DEFAULT 'pending'
+                            CHECK (status IN ('pending', 'accepted', 'declined', 'cancelled', 'expired')),
+        created_at          TEXT NOT NULL,
+        decided_at          TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_transfers_worker ON staff_transfers(worker_id, status);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_transfers_pending ON staff_transfers(employer_id, worker_id)
+        WHERE status = 'pending';
+    CREATE TABLE balance_entries_new (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id             INTEGER NOT NULL REFERENCES users(id),
+        amount              INTEGER NOT NULL,
+        kind                TEXT NOT NULL CHECK (kind IN ('topup', 'funding', 'refund', 'adjustment',
+                                                           'subscription', 'hire')),
+        shift_id            INTEGER,
+        topup_id            INTEGER,
+        comment             TEXT NOT NULL DEFAULT '',
+        created_at          TEXT NOT NULL
+    );
+    INSERT INTO balance_entries_new SELECT id, user_id, amount, kind, shift_id, topup_id, comment, created_at
+        FROM balance_entries;
+    DROP TABLE balance_entries;
+    ALTER TABLE balance_entries_new RENAME TO balance_entries;
+    CREATE INDEX IF NOT EXISTS idx_balance_entries_user ON balance_entries(user_id, id);
+    """,
+    # свои отчёты о падениях приложений, RuStore Push (провайдер токена), автопродление тарифа с карты
+    """
+    CREATE TABLE IF NOT EXISTS crash_reports (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        signature           TEXT NOT NULL UNIQUE,      -- группа одинаковых падений
+        platform            TEXT NOT NULL CHECK (platform IN ('ios', 'android')),
+        kind                TEXT NOT NULL CHECK (kind IN ('crash', 'anr', 'native', 'hang')),
+        title               TEXT NOT NULL,             -- тип исключения или причина
+        message             TEXT NOT NULL DEFAULT '',
+        stack               TEXT NOT NULL DEFAULT '',  -- последний пример стека
+        app_version         TEXT NOT NULL DEFAULT '',  -- версия последнего падения
+        first_version       TEXT NOT NULL DEFAULT '',
+        os_version          TEXT NOT NULL DEFAULT '',
+        device              TEXT NOT NULL DEFAULT '',
+        user_id             INTEGER,                   -- последний пострадавший (если вошёл)
+        count               INTEGER NOT NULL DEFAULT 1,
+        status              TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'resolved', 'ignored')),
+        resolved_version    TEXT,
+        first_seen          TEXT NOT NULL,
+        last_seen           TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_crash_status ON crash_reports(status, last_seen);
+    ALTER TABLE devices ADD COLUMN provider TEXT NOT NULL DEFAULT '';   -- apns | fcm | rustore
+    UPDATE devices SET provider = CASE platform WHEN 'ios' THEN 'apns' ELSE 'fcm' END;
+    ALTER TABLE users ADD COLUMN autopay_method_id INTEGER;            -- карта для автопродления тарифа
+    CREATE TABLE IF NOT EXISTS subscription_charges (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id             INTEGER NOT NULL REFERENCES users(id),
+        method_id           INTEGER REFERENCES payment_methods(id),
+        tariff              TEXT NOT NULL,
+        points              INTEGER NOT NULL DEFAULT 1,
+        amount              INTEGER NOT NULL CHECK (amount > 0),       -- ₽ с НДС
+        period_from         TEXT NOT NULL,                             -- оплачиваемый период начинается с
+        payment_id          TEXT,
+        status              TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'succeeded', 'failed')),
+        error               TEXT,
+        created_at          TEXT NOT NULL,
+        updated_at          TEXT NOT NULL,
+        UNIQUE (user_id, period_from)
+    );
+    """,
 ]
 
 

@@ -39,7 +39,8 @@ class Scheduler:
         jobs = (("reminders", self._reminders), ("no_shows", self._no_shows),
                 ("auto_confirmed", self._auto_confirm), ("closed", self._close),
                 ("funded", self._funding), ("paid_out", self._payouts), ("settled", self._settle),
-                ("tax_checked", self._tax_checks), ("control", self._control))
+                ("tax_checked", self._tax_checks), ("second_wave", self._second_wave),
+                ("tariffs", self._tariffs), ("hire_expired", self._hire_offers), ("control", self._control))
         for name, job in jobs:
             try:
                 report[name] = await job()
@@ -163,6 +164,35 @@ class Scheduler:
                 await self._pause()
         return len(changed)
 
+    # --- бизнес-модель ----------------------------------------------------------------
+    async def _second_wave(self) -> int:
+        """Ранний доступ закончился — рассылаем смену остальным исполнителям города."""
+        shifts = await self.services.shifts.claim_second_wave()
+        for shift in shifts:
+            await notifications.broadcast_new_shift(self.bot, self.services, shift, "rest")
+        return len(shifts)
+
+    async def _tariffs(self) -> int:
+        from . import messages
+
+        events = await self.services.billing.renew_due()
+        for event in events:
+            await safe_send(self.bot, event.user.id,
+                            messages.tariff_event(event.event, self.services.billing.subscription(event.user),
+                                                  via=event.via, card=event.card))
+            await self._pause()
+        return len(events)
+
+    async def _hire_offers(self) -> int:
+        from . import messages
+
+        expired = await self.services.team.expire_offers()
+        for transfer in expired:
+            worker = await self.services.users.get(transfer.worker_id)
+            if worker is not None:
+                await safe_send(self.bot, transfer.employer_id, messages.hire_decided(transfer, worker))
+        return len(expired)
+
     # --- Центр контроля ---------------------------------------------------------------
     async def _control(self) -> int:
         """Раз в CONTROL_EVERY прогоняет проверки и шлёт администраторам дайджест новых проблем."""
@@ -170,6 +200,7 @@ class Scheduler:
         if self._control_at is not None and self._control_at <= now < self._control_at + CONTROL_EVERY:
             return 0
         self._control_at = now
+        await self.services.crashes.prune()
         report = await self.services.control.run()
         fresh = await self.services.control.unnotified(limit=200)
         admins = self.services.settings.admin_ids

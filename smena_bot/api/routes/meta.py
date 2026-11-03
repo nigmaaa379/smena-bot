@@ -5,7 +5,8 @@ from aiohttp import web
 
 from ...categories import CATEGORIES, plain_title
 from ...regions import CITY_COORDS, MAX_DISTANCE_FROM_CITY_KM, REGIONS
-from ...services import bookings, shifts
+from ...services import bookings, pricing, shifts
+from ...services.crashes import STACK_MAX
 from ...services.companies import BASES_BY_FORM, LEGAL_FORMS, SIGNATORY_BASES
 from ...services.legal import OFFER_VERSION, offer_url
 from ...services.npd import MY_TAX_URL
@@ -67,6 +68,11 @@ def meta_payload(settings, tz_name: str, bot_username: str, *, lookup_enabled: b
             "comment_min": MIN_COMMENT,
             "comment_max": MAX_COMMENT,
         },
+        # Тарифы и опции (services/pricing.py): mode = tariffs | flat (одна комиссия escrow.fee_pct).
+        "pricing": {"mode": settings.pricing, **pricing.catalog(settings.vat_pct),
+                    "payout_delay_h": settings.payout_delay_h if settings.tariffs_enabled else 0,
+                    "early_access_min": settings.early_access_min if settings.tariffs_enabled else 0,
+                    "contacts_before_h": 2},
         "wallet": {
             "cards": settings.escrow_enabled,
             "topups": settings.escrow_enabled and settings.invoice_recipient is not None,
@@ -108,8 +114,10 @@ def meta_payload(settings, tz_name: str, bot_username: str, *, lookup_enabled: b
             "message_max": SUPPORT_MESSAGE_MAX,
             "contact": settings.support_contact,
         },
-        # На каких платформах сервер умеет слать пуши (настроены ключи APNs / FCM).
-        "push": push or {"ios": False, "android": False},
+        # Куда сервер умеет слать пуши (настроены ключи APNs / FCM / RuStore Push).
+        "push": push or {"ios": False, "android": False, "rustore": False},
+        # Свои отчёты о падениях: приложение отправляет их при следующем запуске (POST /api/v1/crashes).
+        "crashes": {"enabled": True, "stack_max": STACK_MAX},
         "legal": {
             "privacy_url": settings.privacy_url,
             "terms_url": settings.terms_url,

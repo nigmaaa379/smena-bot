@@ -25,6 +25,7 @@ class ApiContext:
     limiter: RateLimiter | None = None
     login_limiter: RateLimiter | None = None
     lookup_limiter: RateLimiter | None = None   # автозаполнение по ИНН/БИК — платный справочник
+    crash_limiter: RateLimiter | None = None    # отчёты о падениях принимаются и без входа
     _background: set[asyncio.Task] = field(default_factory=set)
 
     def __post_init__(self) -> None:
@@ -32,6 +33,7 @@ class ApiContext:
         self.limiter = self.limiter or RateLimiter(settings.api_rate_limit)
         self.login_limiter = self.login_limiter or RateLimiter(settings.api_login_rate_limit)
         self.lookup_limiter = self.lookup_limiter or RateLimiter(settings.api_lookup_rate_limit)
+        self.crash_limiter = self.crash_limiter or RateLimiter(settings.api_crash_rate_limit)
         self.tz = ZoneInfo(settings.timezone)
 
     def notify(self, coro: Awaitable[None]) -> None:

@@ -81,6 +81,9 @@ class PaymentProvider(Protocol):
 
     async def get_payment(self, payment_id: str) -> PaymentResult: ...
 
+    async def charge_saved_card(self, *, amount: int, payment_method_id: str, description: str,
+                                idempotence_key: str, metadata: dict[str, str]) -> PaymentResult: ...
+
     async def cancel_payment(self, payment_id: str, *, idempotence_key: str) -> PaymentResult: ...
 
     async def refund(self, *, payment_id: str, amount: int, deal_id: str | None, description: str,
@@ -115,6 +118,8 @@ class FakeProvider:
     payout_requests: list[dict] = field(default_factory=list)
     bindings: dict[str, CardBinding] = field(default_factory=dict)
     payment_requests: list[dict] = field(default_factory=list)
+    declined_cards: set[str] = field(default_factory=set)      # тест: банк отклоняет автоплатёж
+    unavailable: bool = False                                  # тест: платёжный сервис не отвечает
     _keys: dict[str, object] = field(default_factory=dict)
     _ids: itertools.count = field(default_factory=lambda: itertools.count(1))
 
@@ -130,6 +135,21 @@ class FakeProvider:
         status = SUCCEEDED if self.auto_succeed or payment_method_id else PENDING
         url = None if status == SUCCEEDED else f"https://pay.example.test/checkout/{payment_id}"
         self.payments[payment_id] = PaymentResult(payment_id, status, url, f"fake-deal-{payment_id}")
+        self._keys[idempotence_key] = payment_id
+        return self.payments[payment_id]
+
+    async def charge_saved_card(self, *, amount, payment_method_id, description, idempotence_key, metadata):
+        if self.unavailable:
+            raise PaymentError("Платёжный сервис временно недоступен. Попробуйте позже.")
+        if idempotence_key in self._keys:
+            return self.payments[self._keys[idempotence_key]]
+        if payment_method_id not in self.bindings:
+            raise PaymentError("Карта не найдена у платёжного сервиса. Привяжите её заново.")
+        self.payment_requests.append({"total": amount, "payment_method_id": payment_method_id, "autopay": True,
+                                      "metadata": metadata})
+        payment_id = f"fake-pay-{next(self._ids)}"
+        status = CANCELLED if payment_method_id in self.declined_cards else SUCCEEDED
+        self.payments[payment_id] = PaymentResult(payment_id, status)
         self._keys[idempotence_key] = payment_id
         return self.payments[payment_id]
 
@@ -284,6 +304,18 @@ class YooKassaProvider:
 
     async def get_payment(self, payment_id):
         return self._payment(await self._call("GET", f"/payments/{payment_id}"))
+
+    async def charge_saved_card(self, *, amount, payment_method_id, description, idempotence_key, metadata):
+        """Автоплатёж по сохранённой карте — без участия пользователя и без сделки: это выручка сервиса
+        (абонентская плата), а не деньги исполнителей. Автоплатежи в магазине включает менеджер ЮKassa."""
+        payment = await self._call("POST", "/payments", {
+            "amount": _money(amount),
+            "capture": True,
+            "payment_method_id": payment_method_id,
+            "description": description[:128],
+            "metadata": metadata,
+        }, idempotence_key=idempotence_key)
+        return self._payment(payment)
 
     async def cancel_payment(self, payment_id, *, idempotence_key):
         current = await self.get_payment(payment_id)

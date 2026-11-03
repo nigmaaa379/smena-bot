@@ -18,7 +18,7 @@ routes = web.RouteTableDef()
 
 @routes.post("/api/v1/devices")
 async def register_device(request: web.Request) -> web.Response:
-    """Приложение присылает токен APNs/FCM после разрешения на уведомления и при каждом запуске."""
+    """Приложение присылает токен APNs/FCM/RuStore после разрешения на уведомления и при каждом запуске."""
     c = ctx(request)
     who = principal(request)
     fields = Fields(await read_json(request))
@@ -26,15 +26,17 @@ async def register_device(request: web.Request) -> web.Response:
     token = fields.string("token", max_len=4096)
     environment = fields.string("environment", required=False, max_len=20, default="production")
     app_version = fields.string("app_version", required=False, max_len=40)
+    provider = fields.string("provider", required=False, max_len=20)   # fcm | rustore (Android), apns (iOS)
     fields.check()
     try:
         device = await c.services.push.register(who.user_id, platform, token, environment=environment,
-                                                app_version=app_version, session_id=who.session_id)
+                                                app_version=app_version, session_id=who.session_id,
+                                                provider=provider)
     except InvalidDevice as err:
-        raise ApiError(422, "validation_failed", err.message,
-                       details=[{"field": "token" if "токен" in err.message else "platform", "message": err.message}])
-    return ok({"platform": device.platform, "environment": device.environment,
-               "push_enabled": c.services.push.platforms.get(device.platform, False)})
+        field = "token" if "токен" in err.message else "provider" if "Провайдер" in err.message else "platform"
+        raise ApiError(422, "validation_failed", err.message, details=[{"field": field, "message": err.message}])
+    return ok({"platform": device.platform, "provider": device.provider, "environment": device.environment,
+               "push_enabled": c.services.push.enabled_for(device)})
 
 
 @routes.delete("/api/v1/devices/{token}")
