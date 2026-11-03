@@ -8,10 +8,11 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from ...models import User
+from ...services import pricing
 from ...services.container import Services
 from ...services.errors import DomainError
 from .. import keyboards as kb
-from ..texts import fmt_money, h, profile_text
+from ..texts import fmt_money, h, profile_text, tax_text
 
 HISTORY_LIMIT = 10
 HISTORY_STATUS = {
@@ -42,8 +43,12 @@ def profile_kb(user: User) -> InlineKeyboardMarkup:
     rows = []
     if user.is_worker:
         notify = "🔕 Выключить уведомления" if user.notify_new else "🔔 Включить уведомления"
+        instant = "⚡ Мгновенные выплаты: вкл" if user.instant_payouts else "⚡ Мгновенные выплаты: выкл"
         rows += [[_btn("📍 Сменить город", "city"), _btn(notify, "notify")],
-                 [_btn("📜 История смен", "history")]]
+                 [_btn("📜 История смен", "history"), _btn("👥 Команды и уровень", "teams")],
+                 [_btn(instant, "instant")]]
+    else:
+        rows.append([_btn("💼 Тариф", "tariff"), _btn("👥 Своя команда", "team")])
     rows.append([_btn("🗑 Удалить аккаунт", "delete")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -67,6 +72,16 @@ async def show_profile(message: Message, services: Services) -> None:
     await message.answer(profile_text(user), reply_markup=profile_kb(user))
 
 
+async def tax_status(message: Message, services: Services) -> None:
+    """/tax — проверить статус самозанятого снова (например, после регистрации в «Мой налог»)."""
+    user = await services.users.get(message.from_user.id)
+    if user is None or not user.is_worker:
+        await message.answer("Статус самозанятого проверяется у исполнителей. Сначала зарегистрируйтесь: /start")
+        return
+    user = await services.tax.check(user.id, force=False)
+    await message.answer(tax_text(user))
+
+
 async def profile_action(call: CallbackQuery, callback_data: ProfileCb, services: Services) -> None:
     user = await services.users.get(call.from_user.id)
     if user is None:
@@ -77,8 +92,34 @@ async def profile_action(call: CallbackQuery, callback_data: ProfileCb, services
         await call.answer()
         await call.message.answer(DELETE_WARNING, reply_markup=delete_confirm_kb())
         return
+    if action in ("tariff", "team") and user.is_employer:
+        from .team import team_text, tariff_kb, tariff_text
+
+        await call.answer()
+        if action == "tariff":
+            await call.message.answer(tariff_text(services, user), reply_markup=tariff_kb(user))
+        else:
+            text, markup = await team_text(services, user, call.bot)
+            await call.message.answer(text, reply_markup=markup, disable_web_page_preview=True)
+        return
     if not user.is_worker:
         await call.answer("Недоступно для компаний", show_alert=True)
+        return
+    if action == "teams":
+        from .team import worker_teams_text
+
+        await call.answer()
+        text, markup = await worker_teams_text(services, user)
+        await call.message.answer(text, reply_markup=markup)
+        return
+    if action == "instant":
+        await services.users.set_instant_payouts(user.id, not user.instant_payouts)
+        user = await services.users.require(user.id)
+        free = (await services.team.level(user)).instant_free
+        fee = "бесплатно для «Надёжных»" if free else f"{pricing.INSTANT_PAYOUT_PCT}% от суммы"
+        await call.answer(f"Мгновенные выплаты включены: {fee}" if user.instant_payouts
+                          else "Обычные выплаты: без удержаний, на следующий день", show_alert=True)
+        await call.message.edit_text(profile_text(user), reply_markup=profile_kb(user))
         return
     if action == "city":
         await call.answer()
@@ -148,6 +189,7 @@ def create_router() -> Router:
     router = Router(name="profile")
     router.message.register(show_profile, F.text == kb.BTN_PROFILE)
     router.message.register(ask_delete, Command("delete_me"))
+    router.message.register(tax_status, Command("tax"))
     router.callback_query.register(profile_action, ProfileCb.filter())
     router.callback_query.register(profile_region, kb.RegionCb.filter(F.scope == "prof"))
     router.callback_query.register(profile_city, kb.CityCb.filter(F.scope == "prof"))

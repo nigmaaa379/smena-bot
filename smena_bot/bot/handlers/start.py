@@ -16,7 +16,7 @@ from ...services.errors import DomainError
 from ...services.validation import clean_inn, clean_name, normalize_phone, parse_birth_date
 from .. import keyboards as kb
 from ..states import EmployerReg, WorkerReg
-from ..texts import CONSENT, HELP, WELCOME
+from ..texts import CONSENT, HELP, WELCOME, tax_text
 from .admin import notify_admins_new_employer
 
 log = logging.getLogger(__name__)
@@ -36,6 +36,17 @@ async def show_menu(message: Message, user: User) -> None:
     await message.answer(text, reply_markup=menu_for(user))
 
 
+LINKED_TEXT = (
+    "Этот Telegram привязан к аккаунту в приложении «насмену». Смены, записи и выплаты — в приложении, "
+    "а сюда будут приходить уведомления."
+)
+
+
+async def linked_elsewhere(services: Services, telegram_id: int) -> bool:
+    owner = await services.accounts.telegram_account(telegram_id)
+    return owner is not None and owner != telegram_id
+
+
 async def cmd_start(message: Message, state: FSMContext, services: Services) -> None:
     await state.clear()
     user = await services.users.get(message.from_user.id)
@@ -44,6 +55,9 @@ async def cmd_start(message: Message, state: FSMContext, services: Services) -> 
             await message.answer("🚫 Аккаунт заблокирован. Напишите в поддержку, если это ошибка.")
             return
         await show_menu(message, user)
+        return
+    if await linked_elsewhere(services, message.from_user.id):
+        await message.answer(LINKED_TEXT, reply_markup=kb.REMOVE)
         return
     await message.answer(WELCOME, reply_markup=kb.role_kb())
 
@@ -68,9 +82,13 @@ async def choose_role(call: CallbackQuery, callback_data: kb.RoleCb, state: FSMC
     if await services.users.get(call.from_user.id) is not None:
         await call.answer("Вы уже зарегистрированы", show_alert=True)
         return
+    if await linked_elsewhere(services, call.from_user.id):
+        await call.answer(LINKED_TEXT, show_alert=True)
+        return
     group = WorkerReg if callback_data.role == "worker" else EmployerReg
     await state.set_state(group.consent)
-    await call.message.edit_text(CONSENT, reply_markup=kb.consent_kb())
+    await call.message.edit_text(CONSENT.format(privacy_url=services.settings.privacy_url),
+                                  reply_markup=kb.consent_kb(), disable_web_page_preview=True)
     await call.answer()
 
 
@@ -154,8 +172,9 @@ async def reg_city(call: CallbackQuery, callback_data: kb.CityCb, state: FSMCont
     if await state.get_state() == WorkerReg.city.state:
         await state.set_state(WorkerReg.inn)
         await call.message.answer(
-            "Укажите ИНН (12 цифр). Выплаты идут самозанятым — оформить статус можно "
-            "за 5 минут в приложении «Мой налог»."
+            "Укажите ИНН (12 цифр). Брать смены могут только самозанятые или ИП — статус мы "
+            "проверим в ФНС автоматически. Оформить самозанятость можно за 5–10 минут "
+            "в приложении «Мой налог»."
         )
     else:
         await _finish_employer(call, state, services)
@@ -174,11 +193,13 @@ async def worker_inn(message: Message, state: FSMContext, services: Services) ->
         return
     await state.clear()
     log.info("worker registered id=%s city=%s", user.id, user.city)
+    user = await services.tax.check(user.id)
     await message.answer(
         f"🎉 Готово, {h(user.full_name)}! Вы зарегистрированы в городе {user.city}.\n"
         "Нажмите «🔍 Найти смену», чтобы посмотреть свободные смены.",
         reply_markup=kb.worker_menu(),
     )
+    await message.answer(tax_text(user))
 
 
 # --- Работодатель ------------------------------------------------------------
@@ -229,7 +250,9 @@ async def _finish_employer(call: CallbackQuery, state: FSMContext, services: Ser
     await state.clear()
     log.info("employer registered id=%s", user.id)
     await call.message.answer(
-        "✅ Заявка отправлена. Мы проверим компанию и сообщим о результате — обычно в течение дня.",
+        "✅ Заявка отправлена. Чтобы пройти проверку, заполните реквизиты компании "
+        "(подписант, банковский счёт, почта для документов) в приложении «НаСмену» — "
+        "войдите через Telegram. После проверки сообщим о результате — обычно в течение дня.",
         reply_markup=kb.employer_menu(),
     )
     await notify_admins_new_employer(call.bot, services, user)

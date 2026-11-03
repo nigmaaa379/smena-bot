@@ -36,7 +36,24 @@ async def test_admin_help_only_for_admin(harness):
     await harness.send(WORKER, "/admin")
     assert harness.last_text(WORKER) == ""
     await harness.send(ADMIN, "/admin")
-    assert "/payouts_csv" in harness.last_text(ADMIN)
+    assert "/payouts_csv" in harness.last_text(ADMIN) and "/control" in harness.last_text(ADMIN)
+
+
+async def test_control_command(harness, clock):
+    h = harness
+    await make_employer(h.services)
+    await h.services.db.execute("INSERT INTO balances (user_id, available, updated_at) VALUES (200, 100, ?)",
+                                (clock.now().isoformat(),))
+    await h.send(WORKER, "/control")
+    assert h.last_text(WORKER) == ""
+    await h.send(ADMIN, "/control")
+    text = h.last_text(ADMIN)
+    assert "Центр контроля" in text and "Открыто: 0" in text and "нет ✅" in text
+    assert "http://testserver/admin" in text
+    await h.send(ADMIN, "/control run")
+    texts = h.texts_to(ADMIN)
+    assert "Проверка завершена: новых 1" in texts[-2]
+    assert "Открыто: 1" in texts[-1] and "баланс" in texts[-1] and "Последняя проверка" in texts[-1]
 
 
 class FakeClock:

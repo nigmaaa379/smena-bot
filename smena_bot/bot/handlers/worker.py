@@ -12,6 +12,8 @@ from ...regions import REGIONS, is_supported_city
 from ...services.container import Services
 from ...services.errors import DomainError
 from .. import keyboards as kb
+from .. import messages
+from . import notifications
 from ..texts import fmt_money, shift_card, h
 from .admin import safe_send
 
@@ -39,9 +41,11 @@ async def _require_worker(event, services: Services):
 
 # --- Поиск ----------------------------------------------------------------------
 
-async def _render_search(services: Services, city: str, cat: str, page: int):
+async def _render_search(services: Services, city: str, cat: str, page: int, viewer_id: int | None = None):
     category = None if cat == "-" else cat
-    shifts = await services.shifts.list_open(city, category=category, limit=PAGE_SIZE + 1, offset=page * PAGE_SIZE)
+    priority = viewer_id is not None and await services.team.is_reliable(viewer_id)
+    shifts = await services.shifts.list_open(city, category=category, limit=PAGE_SIZE + 1, offset=page * PAGE_SIZE,
+                                             viewer_id=viewer_id, priority=priority)
     has_more = len(shifts) > PAGE_SIZE
     shifts = shifts[:PAGE_SIZE]
     title = f"🔍 Смены: <b>{city}</b>"
@@ -49,7 +53,8 @@ async def _render_search(services: Services, city: str, cat: str, page: int):
         title += f" · {CATEGORIES[category]}"
     builder = InlineKeyboardBuilder()
     for shift in shifts:
-        label = f"{shift.starts_at:%d.%m %H:%M} · {fmt_money(shift.pay)} · {shift.title}"
+        mark = "🔥 " if shift.urgent else "👥 " if shift.audience == "team" else ""
+        label = f"{mark}{shift.starts_at:%d.%m %H:%M} · {fmt_money(shift.pay)} · {shift.title}"
         builder.row(InlineKeyboardButton(text=label[:64], callback_data=kb.ShiftCb(id=shift.id, page=page).pack()))
     nav = []
     if page > 0:
@@ -73,7 +78,7 @@ async def find_shifts(message: Message, services: Services) -> None:
     user = await _require_worker(message, services)
     if user is None:
         return
-    text, markup = await _render_search(services, user.city, "-", 0)
+    text, markup = await _render_search(services, user.city, "-", 0, user.id)
     await message.answer(text, reply_markup=markup)
 
 
@@ -82,7 +87,8 @@ async def search_page(call: CallbackQuery, callback_data: kb.SearchCb, services:
     if not is_supported_city(callback_data.city):
         return
     cat = callback_data.cat if callback_data.cat in CATEGORIES else "-"
-    text, markup = await _render_search(services, callback_data.city, cat, max(callback_data.page, 0))
+    text, markup = await _render_search(services, callback_data.city, cat, max(callback_data.page, 0),
+                                        call.from_user.id)
     await call.message.edit_text(text, reply_markup=markup)
 
 
@@ -111,7 +117,7 @@ async def search_city(call: CallbackQuery, callback_data: kb.CityCb, services: S
     await call.answer()
     if not is_supported_city(callback_data.city):
         return
-    text, markup = await _render_search(services, callback_data.city, "-", 0)
+    text, markup = await _render_search(services, callback_data.city, "-", 0, call.from_user.id)
     await call.message.edit_text(text, reply_markup=markup)
 
 
@@ -154,11 +160,7 @@ async def book_shift(call: CallbackQuery, callback_data: kb.BookCb, services: Se
         f"Бесплатная отмена — не позже чем за {services.settings.free_cancel_hours} ч до начала.",
         reply_markup=kb.worker_menu(),
     )
-    await safe_send(
-        call.bot, shift.employer_id,
-        f"👤 На смену «{h(shift.title)}» {shift.starts_at:%d.%m %H:%M} записался {h(user.full_name)} "
-        f"(мест осталось: {max(shift.free_slots, 0)}).",
-    )
+    await safe_send(call.bot, shift.employer_id, messages.shift_booked(shift, user))
 
 
 # --- Мои смены ----------------------------------------------------------------------
@@ -184,8 +186,10 @@ async def my_shifts(message: Message, services: Services) -> None:
     for view in views:
         employer = await services.users.get(view.shift.employer_id)
         text = STATUS_LABELS.get(view.booking.status, view.booking.status) + "\n\n" + shift_card(view.shift, employer=employer, show_slots=False)
-        if employer is not None:
+        if employer is not None and await services.team.contacts_open(employer.id, user.id, view.shift):
             text += f"\n📞 {employer.phone}"
+        elif employer is not None:
+            text += "\n📵 Телефон компании откроется за 2 часа до начала смены."
         await message.answer(text, reply_markup=booking_actions(view.booking.id, view.booking.status))
 
 
@@ -223,11 +227,9 @@ async def cancel_booking(call: CallbackQuery, callback_data: kb.CancelBookingCb,
         if result.worker.blocked:
             note += "\n🚫 Аккаунт заблокирован. Напишите в поддержку."
     await call.message.edit_text(f"Запись на «{h(result.shift.title)}» отменена.{note}")
-    await safe_send(
-        call.bot, result.shift.employer_id,
-        f"↩️ {h(result.worker.full_name)} отменил(а) запись на «{h(result.shift.title)}» "
-        f"{result.shift.starts_at:%d.%m %H:%M}. Место снова доступно в поиске.",
-    )
+    await safe_send(call.bot, result.shift.employer_id, messages.booking_cancelled(result))
+    if result.late and result.shift.guarantee:
+        notifications.spawn(notifications.guarantee_replacement(call.bot, services, result.shift))
 
 
 async def cancel_booking_noop(call: CallbackQuery) -> None:

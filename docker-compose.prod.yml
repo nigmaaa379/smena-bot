@@ -1,0 +1,72 @@
+# Продакшен: бот + API за Caddy (HTTPS от Let's Encrypt) + ежедневные копии базы.
+#   docker compose -f docker-compose.prod.yml up -d --build
+# Подробно — docs/DEPLOY.md. Для разработки — обычный docker-compose.yml.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  bot:
+    build: .
+    image: smena-bot:local
+    env_file: .env
+    environment:
+      DB_PATH: /data/smena.db
+      API_HOST: 0.0.0.0
+      API_PORT: "8080"
+      # IP клиента берём из X-Forwarded-For — его выставляет Caddy
+      API_TRUST_PROXY: "1"
+    volumes:
+      - ./data:/data
+    expose:
+      - "8080"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/v1/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    logging: *logging
+
+  caddy:
+    image: caddy:2.8
+    depends_on:
+      - bot
+    environment:
+      API_DOMAIN: ${API_DOMAIN:-api.nasmenu.ru}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./deploy/site:/srv:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+    logging: *logging
+
+  backup:
+    image: smena-bot:local
+    depends_on:
+      - bot
+    command: ["python", "-m", "smena_bot.ops.backup", "--loop"]
+    environment:
+      DB_PATH: /data/smena.db
+      BACKUP_DIR: /backups
+      BACKUP_KEEP: ${BACKUP_KEEP:-14}
+      BACKUP_INTERVAL_H: ${BACKUP_INTERVAL_H:-24}
+      TZ: Europe/Moscow
+    volumes:
+      - ./data:/data
+      - ./backups:/backups
+    restart: unless-stopped
+    logging: *logging
+
+volumes:
+  caddy_data:
+  caddy_config:
