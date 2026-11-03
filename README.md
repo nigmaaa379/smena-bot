@@ -229,6 +229,13 @@ bik, bank_name, account, corr_account, doc_email}}`; ошибки — `details[]
 * **Подписка** списывается с баланса (пополнение по счёту) на 30 дней: `GET /api/v1/tariffs`,
   `POST /api/v1/tariffs/preview`, `POST /api/v1/tariff {tariff, points}`; повышение — сразу с зачётом остатка,
   «Старт» — с конца периода; не хватило денег на продление — автоматически «Старт» (бот: `/tariff`).
+* **Автопродление с карты** — компания явно включает его для привязанной карты:
+  `POST /api/v1/tariffs/autopay {"enabled": true, "method_id": 7}` (без `method_id` — основная карта),
+  статус — `autopay` в `GET /api/v1/tariffs`. В конце периода сначала списываем с баланса, не хватает —
+  автоплатёж ЮKassa по сохранённой карте (`POST /v3/payments` c `payment_method_id`, без сделки — это
+  выручка сервиса). Сбой платёжного сервиса — повторяем сутки, тариф сохраняется; отказ банка — «Старт»
+  и уведомление. Удалили карту — автопродление выключается. Автоплатежи в магазине включает менеджер ЮKassa;
+  если магазин передаёт чеки через ЮKassa (54-ФЗ), к платежу нужно добавить `receipt`.
 * **Своя команда:** `GET /api/v1/team`, `POST /api/v1/team/code` (новый код), `DELETE /api/v1/team/{worker_id}`;
   исполнитель — `GET /api/v1/teams`, `DELETE /api/v1/teams/{employer_id}`, `GET /api/v1/me/level` (бот: `/team`).
 * **Перевод в штат:** `POST /api/v1/team/{worker_id}/hire` — плата по тарифу (с НДС) списывается сразу и
@@ -286,8 +293,8 @@ bik, bank_name, account, corr_account, doc_email}}`; ошибки — `details[]
 
 ## Пуш-уведомления и поддержка
 
-* **Устройства** — `POST /api/v1/devices {"platform": "ios|android", "token": "...", "environment": "sandbox|production"}`
-  после входа и при каждом запуске, `DELETE /api/v1/devices/{token}` при выходе. Выход из сессии и удаление
+* **Устройства** — `POST /api/v1/devices {"platform": "ios|android", "provider": "apns|fcm|rustore", "token": "...",
+  "environment": "sandbox|production"}` после входа и при каждом запуске, `DELETE /api/v1/devices/{token}` при выходе. Выход из сессии и удаление
   аккаунта забывают устройства. Не больше 10 устройств на аккаунт; токен, который APNs/FCM назвали
   недействительным, удаляется сам.
 * **Что приходит пушем** — всё, что бот присылает в Telegram (запись, отмена, напоминания, оплата, документы,
@@ -295,7 +302,19 @@ bik, bank_name, account, corr_account, doc_email}}`; ошибки — `details[]
 * **APNs** — токен-авторизация (ES256) по ключу `.p8`: `APNS_KEY_PATH`, `APNS_KEY_ID`, `APNS_TEAM_ID`,
   `APNS_TOPIC` (bundle id). Окружение sandbox/production — по полю устройства.
 * **FCM** — HTTP v1 по сервисному аккаунту: `FCM_SERVICE_ACCOUNT_PATH`. Без ключей платформа выключена,
-  `GET /api/v1/meta` → `push: {ios, android}` показывает, что включено.
+  `GET /api/v1/meta` → `push: {ios, android, rustore}` показывает, что включено.
+* **RuStore Push** — для Android без сервисов Google (Huawei, телефоны без GMS): API совместим с FCM v1
+  (`https://vkpns.rustore.ru/v1/projects/{id}/messages:send`), ключи — `RUSTORE_PROJECT_ID` и
+  `RUSTORE_SERVICE_TOKEN` (консоль RuStore → приложение → Push-уведомления → Проекты). Приложение само
+  выбирает провайдера: FCM при наличии Google Play Services, иначе RuStore (`provider: "rustore"`).
+* **Отчёты о падениях** — свои, без сторонних SDK: приложение сохраняет падение (Android —
+  `UncaughtExceptionHandler` и `ApplicationExitInfo` для ANR/нативных, iOS — MetricKit) и при следующем запуске
+  шлёт `POST /api/v1/crashes {"platform","kind":"crash|anr|native|hang","title","message","stack","app_version",
+  "os_version","device"}` — вход не обязателен, до `API_CRASH_RATE_LIMIT` отчётов в минуту с IP, стек до 48 КБ.
+  Одинаковые падения группируются по сигнатуре (тип + верхние кадры без номеров строк и адресов).
+  Админка: `GET /api/v1/admin/crashes?status=new&platform=`, `GET .../{id}` (стек), `POST .../{id} {"status":
+  "resolved|ignored"}`; решённое падение, повторившееся в новой версии, открывается снова. Новые падения —
+  в Центре контроля (`app_crash`) и дайджесте админам. Хранение — 90 дней.
 * **Поддержка** — `GET/POST /api/v1/support/tickets` (темы — `meta.support.topics`), переписка —
   `GET /api/v1/support/tickets/{id}`, `POST .../messages`, `POST .../close`. Не больше 5 открытых обращений.
   Админы получают обращение в Telegram и отвечают **реплаем** на сообщение «🆘 Обращение №N» или в админке

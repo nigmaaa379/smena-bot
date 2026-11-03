@@ -96,12 +96,16 @@ def hire_decided(transfer, worker) -> str:
     return f"{h(worker.full_name)} {what} предложение перейти в штат.{refund}"
 
 
-def tariff_event(event, sub) -> str:
+def tariff_event(event, sub, *, via: str = "balance", card: str = "") -> str:
     if event == "renewed":
+        source = f"с карты {h(card)}" if via == "card" else "с баланса"
         return (f"🔄 Тариф «{sub.tariff.title}» продлён до {sub.until:%d.%m.%Y}: "
-                f"списано {fmt_money(sub.price_with_vat)} с баланса.")
+                f"списано {fmt_money(sub.price_with_vat)} {source}.")
     if event == "downgraded":
         return "Тариф переключён на «Старт»: без абонентской платы, комиссия 15% за новые пары и 6% за свою команду."
+    if event == "autopay_failed":
+        return (f"⚠️ На балансе не хватило денег, а банк отклонил списание с карты {h(card)}, — компания "
+                "переведена на «Старт». Проверьте карту или пополните баланс и подключите тариф снова: /tariff")
     return ("⚠️ Не хватило денег на балансе, чтобы продлить тариф, — компания переведена на «Старт». "
             "Пополните баланс и подключите тариф снова: /tariff")
 
