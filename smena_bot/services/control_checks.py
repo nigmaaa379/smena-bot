@@ -5,6 +5,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta
 
 from ..db import Database
+from . import pricing
 from .control_rules import FAILED, WORKING, Finding, Limits, _age, _in, _money, _months_back, find_contacts
 
 
@@ -13,6 +14,7 @@ class ControlChecks:
 
     db: Database
     limits: Limits
+    vat_pct: int
 
     # --- проверки: закон и налоги -------------------------------------------------------------------
 
@@ -504,6 +506,50 @@ class ControlChecks:
             "Сделайте рассылку исполнителям города или предложите компании поднять оплату.",
             "warning" if r["taken"] == 0 else None, (r["employer_id"],), r["id"])
             for r in rows if r["taken"] < r["slots"]]
+
+    async def _check_guarantee_gap(self, now: datetime) -> list[Finding]:
+        rows = await self.db.fetchall(
+            """SELECT s.id, s.employer_id, s.title, s.starts_at, s.slots,
+                      (SELECT COUNT(*) FROM bookings b WHERE b.shift_id = s.id
+                       AND b.status IN ('booked', 'checked_in', 'checked_out', 'completed')) AS taken
+               FROM shifts s WHERE s.guarantee = 1 AND s.status = 'open' AND s.starts_at > ? AND s.starts_at <= ?""",
+            ((now - timedelta(hours=2)).isoformat(),
+             (now + timedelta(hours=self.limits.guarantee_gap_hours)).isoformat()))
+        out = []
+        for r in rows:
+            if r["taken"] >= r["slots"]:
+                continue
+            started = r["starts_at"] <= now.isoformat()
+            out.append(Finding(
+                "guarantee_gap", str(r["id"]),
+                f"Смена №{r['id']} «{r['title']}»: {r['taken']} из {r['slots']} при гарантии выхода",
+                f"Начало {r['starts_at'][:16].replace('T', ' ')}" + (" — смена уже идёт." if started else "."),
+                "Найдите замену вручную (повторная рассылка, звонок «Надёжным»). Если не получится — верните "
+                "компании плату за гарантию по незакрытым местам.",
+                None if started else "warning", (r["employer_id"],), r["id"]))
+        return out
+
+    async def _check_tariff_low_balance(self, now: datetime) -> list[Finding]:
+        rows = await self.db.fetchall(
+            """SELECT u.id, u.company_name, u.full_name, u.tariff, u.tariff_points, u.tariff_until,
+                      COALESCE(b.available, 0) AS available
+               FROM users u LEFT JOIN balances b ON b.user_id = u.id
+               WHERE u.tariff != 'start' AND u.tariff_until IS NOT NULL AND u.tariff_until <= ?
+                 AND (u.tariff_next IS NULL OR u.tariff_next != 'start')""",
+            ((now + timedelta(days=self.limits.tariff_renew_days)).isoformat(),))
+        out = []
+        for r in rows:
+            plan = pricing.tariff(r["tariff"])
+            need = pricing.with_vat(plan.price(max(r["tariff_points"] or 1, 1)), self.vat_pct)
+            if r["available"] >= need:
+                continue
+            out.append(Finding(
+                "tariff_low_balance", str(r["id"]),
+                f"{r['company_name'] or r['full_name']}: тариф «{plan.title}» до {r['tariff_until'][:10]}",
+                f"На балансе {_money(r['available'])}, на продление нужно {_money(need)}.",
+                "Напомните компании пополнить баланс или предложите перейти на подходящий тариф.",
+                None, (r["id"],)))
+        return out
 
     # --- проверки: качество -------------------------------------------------------------------------
 
