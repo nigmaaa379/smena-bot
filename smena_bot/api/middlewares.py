@@ -20,6 +20,7 @@ DOMAIN_STATUS = {"not_found": 404, "forbidden": 403, "conflict": 409, "rule_viol
                  "offer_required": 409}
 HTTP_CODES = {400: "bad_request", 404: "not_found", 405: "method_not_allowed", 413: "payload_too_large",
               415: "unsupported_media_type"}
+OPTIONAL_AUTH_PATHS = frozenset({"/api/v1/crashes"})
 SECURITY_HEADERS = {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
@@ -62,6 +63,8 @@ async def auth_middleware(request: web.Request, handler):
         if scheme.lower() != "bearer" or not token.strip():
             raise unauthorized()
         found = await ctx(request).services.auth.resolve(token.strip())
+        if found is None and request.path in OPTIONAL_AUTH_PATHS:
+            return await handler(request)   # отчёт о падении примем и с истёкшей сессией — анонимно
         if found is None:
             # Перебор токенов упирается в лимит по IP, как и анонимные запросы.
             if not ctx(request).limiter.hit(f"ip:{client_ip(request)}").allowed:
