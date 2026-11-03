@@ -37,6 +37,8 @@ class TelegramNotifier:
 
     async def booking_cancelled(self, result) -> None:
         await safe_send(self.bot, result.shift.employer_id, messages.booking_cancelled(result))
+        if result.late and result.shift.guarantee:
+            await notifications.guarantee_replacement(self.bot, self.services, result.shift)
 
     async def checked_in(self, result) -> None:
         await safe_send(self.bot, result.shift.employer_id, messages.checked_in(result))
@@ -78,3 +80,15 @@ class TelegramNotifier:
 
     async def support_reply(self, ticket, message) -> None:
         await safe_send(self.bot, ticket.user_id, messages.support_reply(ticket, message))
+
+    async def team_joined(self, worker: User, employer: User) -> None:
+        await safe_send(self.bot, employer.id, messages.team_joined(worker, employer))
+
+    async def hire_offered(self, transfer, employer: User) -> None:
+        from .handlers.team import hire_offer_kb
+
+        await safe_send(self.bot, transfer.worker_id, messages.hire_offer(transfer, employer),
+                        reply_markup=hire_offer_kb(transfer.id))
+
+    async def hire_decided(self, transfer, worker: User) -> None:
+        await safe_send(self.bot, transfer.employer_id, messages.hire_decided(transfer, worker))
