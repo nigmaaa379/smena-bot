@@ -430,6 +430,70 @@ MIGRATIONS: list[str] = [
         failed              TEXT NOT NULL DEFAULT ''
     );
     """,
+    # 13: бизнес-модель — тарифы компаний, своя команда, опции смен, мгновенные выплаты, перевод в штат
+    """
+    ALTER TABLE users ADD COLUMN tariff TEXT NOT NULL DEFAULT 'start';
+    ALTER TABLE users ADD COLUMN tariff_points INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE users ADD COLUMN tariff_until TEXT;              -- оплачено до (платные тарифы)
+    ALTER TABLE users ADD COLUMN tariff_next TEXT;               -- переход с конца периода: 'start' и т.п.
+    ALTER TABLE users ADD COLUMN team_code TEXT;                 -- код приглашения в свою команду
+    ALTER TABLE users ADD COLUMN instant_payouts INTEGER NOT NULL DEFAULT 0;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_team_code ON users(team_code) WHERE team_code IS NOT NULL;
+    ALTER TABLE shifts ADD COLUMN audience TEXT NOT NULL DEFAULT 'all' CHECK (audience IN ('all', 'team'));
+    ALTER TABLE shifts ADD COLUMN guarantee INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE shifts ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE shifts ADD COLUMN insurance INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE shifts ADD COLUMN published_at TEXT;             -- смену стало видно исполнителям
+    ALTER TABLE shifts ADD COLUMN rest_notified INTEGER NOT NULL DEFAULT 1;  -- 0 — ждёт второй волны рассылки
+    ALTER TABLE escrow_deposits ADD COLUMN rates TEXT;           -- ставки на момент оплаты (JSON)
+    ALTER TABLE escrow_deposits ADD COLUMN fee_charged INTEGER;  -- фактическая выручка сервиса после расчёта
+    ALTER TABLE payouts ADD COLUMN instant INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE payouts ADD COLUMN instant_fee INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE payouts ADD COLUMN available_at TEXT;            -- обычная выплата уходит не раньше этого времени
+    UPDATE shifts SET published_at = created_at WHERE published_at IS NULL;
+    CREATE TABLE IF NOT EXISTS team_members (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        employer_id         INTEGER NOT NULL REFERENCES users(id),
+        worker_id           INTEGER NOT NULL REFERENCES users(id),
+        source              TEXT NOT NULL CHECK (source IN ('invite', 'platform', 'auto')),
+        status              TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'removed', 'hired')),
+        created_at          TEXT NOT NULL,
+        updated_at          TEXT NOT NULL,
+        UNIQUE (employer_id, worker_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_team_worker ON team_members(worker_id, status);
+    CREATE TABLE IF NOT EXISTS staff_transfers (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        employer_id         INTEGER NOT NULL REFERENCES users(id),
+        worker_id           INTEGER NOT NULL REFERENCES users(id),
+        fee                 INTEGER NOT NULL DEFAULT 0,          -- ₽ с НДС, списано с баланса при предложении
+        hours               REAL NOT NULL DEFAULT 0,             -- часов пары на момент предложения
+        message             TEXT NOT NULL DEFAULT '',
+        status              TEXT NOT NULL DEFAULT 'pending'
+                            CHECK (status IN ('pending', 'accepted', 'declined', 'cancelled', 'expired')),
+        created_at          TEXT NOT NULL,
+        decided_at          TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_transfers_worker ON staff_transfers(worker_id, status);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_transfers_pending ON staff_transfers(employer_id, worker_id)
+        WHERE status = 'pending';
+    CREATE TABLE balance_entries_new (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id             INTEGER NOT NULL REFERENCES users(id),
+        amount              INTEGER NOT NULL,
+        kind                TEXT NOT NULL CHECK (kind IN ('topup', 'funding', 'refund', 'adjustment',
+                                                           'subscription', 'hire')),
+        shift_id            INTEGER,
+        topup_id            INTEGER,
+        comment             TEXT NOT NULL DEFAULT '',
+        created_at          TEXT NOT NULL
+    );
+    INSERT INTO balance_entries_new SELECT id, user_id, amount, kind, shift_id, topup_id, comment, created_at
+        FROM balance_entries;
+    DROP TABLE balance_entries;
+    ALTER TABLE balance_entries_new RENAME TO balance_entries;
+    CREATE INDEX IF NOT EXISTS idx_balance_entries_user ON balance_entries(user_id, id);
+    """,
 ]
 
 
