@@ -5,13 +5,15 @@ from aiohttp import web
 
 from ...categories import CATEGORIES
 from ...regions import is_supported_city
+from ...services.pricing import AUDIENCES, Options, tariff
+from ...services.pricing import quote as price_quote
 from ...services.shifts import MAX_SLOTS, ShiftDraft
 from ..context import ApiContext, ctx
 from ..escrow_views import booking_extras, funding_for
 from ..guards import current_employer, principal
 from ..parsing import Fields, path_id, query_bool, query_int, read_json
 from ..responses import ApiError, created, not_found, ok
-from ..serializers import booking_json, roster_json, shift_json
+from ..serializers import booking_json, breakdown_json, roster_json, shift_json
 
 routes = web.RouteTableDef()
 
@@ -43,7 +45,10 @@ async def search(request: web.Request) -> web.Response:
         raise ApiError(400, "invalid_query", "Неизвестная категория.")
     limit = query_int(request, "limit", default=PAGE_DEFAULT, min_value=1, max_value=PAGE_MAX)
     offset = query_int(request, "offset", default=0, min_value=0, max_value=10_000)
-    found = await c.services.shifts.list_open(city, category=category, limit=limit + 1, offset=offset)
+    viewer = me.id if me and me.is_worker else None
+    priority = bool(viewer) and await c.services.team.is_reliable(viewer)  # ранний доступ «Надёжным»
+    found = await c.services.shifts.list_open(city, category=category, limit=limit + 1, offset=offset,
+                                              viewer_id=viewer, priority=priority)
     employers = EmployerCache(c)
     items = [shift_json(s, c.tz, employer=await employers.get(s.employer_id)) for s in found[:limit]]
     return ok(items, meta={"city": city, "limit": limit, "offset": offset, "has_more": len(found) > limit})
@@ -55,6 +60,9 @@ async def detail(request: web.Request) -> web.Response:
     user_id = principal(request).user_id
     shift = await c.services.shifts.require(path_id(request))
     owner = shift.employer_id == user_id
+    if (shift.audience == "team" and not owner and not await c.services.team.is_member(shift.employer_id, user_id)
+            and not await c.services.bookings.find_for_worker(user_id, shift.id)):
+        raise not_found("Смена не найдена.")
     data = shift_json(shift, c.tz, employer=await c.services.users.get(shift.employer_id), owner=owner,
                       funding=await funding_for(c, shift) if owner else None)
     booking = await c.services.bookings.find_for_worker(user_id, shift.id)
@@ -80,9 +88,40 @@ def _draft(fields: Fields, tz) -> ShiftDraft:
     pay = fields.integer("pay", min_value=1, max_value=1_000_000)
     slots = fields.integer("slots", min_value=1, max_value=MAX_SLOTS)
     description = fields.string("description", required=False, max_len=1000)
+    options = _options(fields)
     fields.check()
     return ShiftDraft(title=title, category=category, city=city, address=address, lat=lat, lon=lon,
-                      starts_at=starts_at, ends_at=ends_at, pay=pay, slots=slots, description=description)
+                      starts_at=starts_at, ends_at=ends_at, pay=pay, slots=slots, description=description,
+                      **options)
+
+
+def _options(fields: Fields) -> dict:
+    """Платные опции и аудитория смены (необязательные поля)."""
+    audience = fields.string("audience", required=False, max_len=10, default="all") or "all"
+    if audience not in AUDIENCES:
+        fields.fail("audience", "Кому показать смену: all — всем, team — только своей команде.")
+    return {"guarantee": bool(fields.boolean("guarantee", required=False)),
+            "urgent": bool(fields.boolean("urgent", required=False)),
+            "insurance": bool(fields.boolean("insurance", required=False)),
+            "audience": audience}
+
+
+@routes.post("/api/v1/shifts/quote")
+async def quote(request: web.Request) -> web.Response:
+    """Предпросмотр цены смены по тарифу компании — до публикации."""
+    c = ctx(request)
+    employer = await current_employer(request)
+    fields = Fields(await read_json(request))
+    pay = fields.integer("pay", min_value=1, max_value=1_000_000)
+    slots = fields.integer("slots", min_value=1, max_value=MAX_SLOTS)
+    options = _options(fields)
+    fields.check()
+    t = tariff(employer.tariff)
+    if c.services.settings.tariffs_enabled and t.guarantee_included:
+        options["guarantee"] = True
+    breakdown = price_quote(pay, slots, Options(**options), c.services.billing.rates(employer))
+    return ok({"breakdown": breakdown_json(breakdown), "tariff": t.code if c.services.settings.tariffs_enabled
+               else "flat", "guarantee_included": c.services.settings.tariffs_enabled and t.guarantee_included})
 
 
 @routes.post("/api/v1/shifts")
@@ -129,5 +168,7 @@ async def roster(request: web.Request) -> web.Response:
         raise not_found("Смена не найдена.")
     entries = await c.services.bookings.roster(shift.id)
     return ok([roster_json(e, c.tz, rated=await c.services.ratings.has_rated(employer.id, e.booking.id),
+                           contact=await c.services.team.contacts_open(employer.id, e.worker.id, shift),
+                           level=(await c.services.team.level(e.worker)).code,
                            **await booking_extras(c, e.booking, shift, "employer"))
                for e in entries])

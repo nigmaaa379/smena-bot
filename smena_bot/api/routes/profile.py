@@ -13,7 +13,7 @@ from ..context import ctx
 from ..guards import current_user, principal
 from ..parsing import Fields, read_json
 from ..responses import ApiError, created, no_content, ok
-from ..serializers import bank_json, company_info_json, company_json, me_json
+from ..serializers import bank_json, company_info_json, company_json, level_json, me_json, subscription_json
 
 routes = web.RouteTableDef()
 
@@ -35,6 +35,13 @@ async def _me(request: web.Request) -> dict:
     data["offer"] = await documents.offer_status(user_id) if user else None
     data["documents_awaiting"] = await documents.awaiting_count(user_id) if user else 0
     data["support_unread"] = await c.services.support.unread_count(user_id)
+    if user and data["profile"] is not None:
+        # Бизнес-модель: уровень исполнителя и мгновенные выплаты, тариф компании.
+        if user.is_worker:
+            data["profile"]["instant_payouts"] = user.instant_payouts
+            data["profile"]["level"] = level_json(await c.services.team.level(user))
+        else:
+            data["profile"]["tariff"] = subscription_json(c.services.billing.subscription(user), c.tz)
     return data
 
 
@@ -203,6 +210,9 @@ async def update_me(request: web.Request) -> web.Response:
     fields = Fields(await read_json(request))
     city = _city(fields) if fields.has("city") else None
     notify = fields.boolean("notify_new", required=False)
+    instant = fields.boolean("instant_payouts", required=False)
+    if instant is not None and not user.is_worker:
+        fields.fail("instant_payouts", "Мгновенные выплаты — для исполнителей.")
     bank = fields.string("payout_bank", max_len=60) if fields.has("payout_bank") else None
     if bank is not None:
         if user.is_worker:
@@ -214,6 +224,8 @@ async def update_me(request: web.Request) -> web.Response:
         await c.services.users.set_city(user.id, city)
     if notify is not None:
         await c.services.users.set_notify(user.id, notify)
+    if instant is not None:
+        await c.services.users.set_instant_payouts(user.id, instant)
     if bank is not None:
         await c.services.users.set_payout_bank(user.id, bank)
     return ok(await _me(request))
