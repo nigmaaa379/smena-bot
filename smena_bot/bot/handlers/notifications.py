@@ -9,7 +9,7 @@ from aiogram import Bot
 from ...models import Shift
 from ...services.container import Services
 from .. import keyboards as kb
-from ..texts import shift_card
+from ..texts import h, shift_card
 from .admin import safe_send
 
 log = logging.getLogger(__name__)
@@ -31,13 +31,43 @@ async def drain() -> None:
         await asyncio.gather(*list(_background), return_exceptions=True)
 
 
-async def broadcast_new_shift(bot: Bot, services: Services, shift: Shift) -> int:
+HEADERS = {
+    "first": "🆕 Новая смена в вашем городе",
+    "rest": "🆕 Новая смена в вашем городе",
+    "replacement": "🛟 Нужна замена — запись открыта прямо сейчас",
+}
+
+
+async def broadcast_new_shift(bot: Bot, services: Services, shift: Shift, wave: str = "first") -> int:
+    """Рассылка новой смены волнами (TeamService.recipients): своя команда и «Надёжные» — первыми."""
     employer = await services.users.get(shift.employer_id)
-    text = "🆕 Новая смена в вашем городе\n\n" + shift_card(shift, employer=employer)
+    header = HEADERS[wave]
+    if shift.audience == "team":
+        header = f"👥 Смена для своей команды «{employer.display_name if employer else 'компании'}»"
+    elif wave == "first" and services.team.early_until(shift) is not None:
+        header = f"⭐ Ранний доступ: смена видна вам на {services.settings.early_access_min} мин раньше остальных"
+    if shift.urgent and wave != "replacement":
+        header = "🔥 Срочно! " + header
+    text = header + "\n\n" + shift_card(shift, employer=employer)
     sent = 0
-    for worker_id in await services.users.worker_ids_for_city(shift.city):
+    for worker_id in await services.team.recipients(shift, wave):
         if await safe_send(bot, worker_id, text, reply_markup=kb.shift_details_kb(shift.id)):
             sent += 1
         await asyncio.sleep(BROADCAST_DELAY_S)
-    log.info("shift %s broadcast to %s workers", shift.id, sent)
+    log.info("shift %s broadcast (%s) to %s workers", shift.id, wave, sent)
     return sent
+
+
+async def guarantee_replacement(bot: Bot, services: Services, shift: Shift) -> int:
+    """Гарантия выхода: поздняя отмена или невыход — сразу ищем замену."""
+    from ...services.bookings import booking_open
+
+    shift = await services.shifts.require(shift.id)
+    if not shift.guarantee or shift.status != "open" or not booking_open(shift, services.clock.now()):
+        return 0
+    if shift.free_slots <= 0:
+        return 0
+    await safe_send(bot, shift.employer_id,
+                    f"🛟 Гарантия выхода: ищем замену на смену «{h(shift.title)}» {shift.starts_at:%d.%m %H:%M}. "
+                    "Как только кто-то запишется — пришлём уведомление.")
+    return await broadcast_new_shift(bot, services, shift, "replacement")

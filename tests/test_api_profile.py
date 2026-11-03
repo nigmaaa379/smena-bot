@@ -1,12 +1,12 @@
 """Профиль через API: регистрация, настройки, удаление аккаунта."""
-from tests.factories import COMPANY_INN, PERSON_INN, make_employer, make_shift, make_worker
+from tests.factories import PERSON_INN, company_body, make_employer, make_shift, make_worker
 
 USER = 4242
 
 WORKER_FORM = {"role": "worker", "consent": True, "full_name": "Иван Петров", "birth_date": "2001-03-05",
                "phone": "8 (978) 123-45-67", "city": "Мариуполь", "inn": PERSON_INN}
-EMPLOYER_FORM = {"role": "employer", "consent": True, "company_name": "ООО Ромашка", "contact_name": "Анна Смирнова",
-                 "phone": "+79787654321", "city": "Ялта", "inn": COMPANY_INN}
+EMPLOYER_FORM = {"role": "employer", "consent": True, "contact_name": "Анна Смирнова",
+                 "phone": "+79787654321", "city": "Ялта", "company": company_body()}
 
 
 async def test_me_requires_login(api):
@@ -18,7 +18,12 @@ async def test_me_for_new_user_and_admin(api):
     token = await api.login(USER)
     status, body, _ = await api.get("/api/v1/me", token=token)
     assert status == 200
-    assert body["data"] == {"telegram_id": USER, "is_admin": False, "registered": False, "profile": None}
+    data = body["data"]
+    assert {k: data[k] for k in ("user_id", "telegram_id", "is_admin", "registered", "profile")} == {
+        "user_id": USER, "telegram_id": USER, "is_admin": False, "registered": False, "profile": None}
+    assert [i["provider"] for i in data["identities"]] == ["telegram"]
+    assert data["identities"][0]["removable"] is False
+    assert data["prefill"] == {"full_name": "", "phone": "", "email": "", "birth_date": ""}
     admin = await api.login(999)
     _, body, _ = await api.get("/api/v1/me", token=admin)
     assert body["data"]["is_admin"] is True
@@ -55,7 +60,10 @@ async def test_register_employer_notifies_admins(api):
     assert status == 201
     profile = body["data"]["profile"]
     assert profile["role"] == "employer" and profile["verified"] is False
-    assert profile["display_name"] == "ООО Ромашка" and profile["birth_date"] is None
+    # название — из ЕГРЮЛ (фейковый справочник), а не из формы
+    assert profile["display_name"] == 'ООО "РОМАШКА-3893"' and profile["birth_date"] is None
+    assert profile["company"]["source"] == "registry" and profile["company"]["kpp"] == "770701001"
+    assert profile["tax"] is None
     assert api.notifier.names() == ["employer_registered"]
 
 

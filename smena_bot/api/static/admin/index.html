@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Центр контроля · НаСмену</title>
+<link rel="stylesheet" href="/admin/app.css">
+<script src="/admin/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="logo">НС</span> Центр контроля</div>
+  <div class="top-actions" id="top-actions" hidden>
+    <span class="muted" id="last-run"></span>
+    <button type="button" id="run-btn" class="primary">Проверить сейчас</button>
+    <button type="button" id="logout-btn" class="ghost">Выйти</button>
+  </div>
+</header>
+
+<main id="login" class="card narrow" hidden>
+  <h1>Вход для администратора</h1>
+  <p class="muted">Вход через Telegram-бота. Доступ есть только у аккаунтов из ADMIN_IDS.</p>
+  <button type="button" id="login-btn" class="primary wide">Войти через Telegram</button>
+  <div id="login-wait" hidden>
+    <p>Откройте бота и подтвердите вход:</p>
+    <p><a id="login-link" class="button-link" target="_blank" rel="noopener noreferrer">Открыть Telegram</a></p>
+    <p class="muted" id="login-status">Ждём подтверждения…</p>
+  </div>
+  <p class="error" id="login-error" hidden></p>
+</main>
+
+<main id="app" hidden>
+  <section class="kpis" id="kpis"></section>
+  <section class="counters" id="counters"></section>
+  <nav class="tabs" id="tabs">
+    <button type="button" data-tab="findings" class="active">Проблемы</button>
+    <button type="button" data-tab="employers">Компании</button>
+    <button type="button" data-tab="payouts">Выплаты</button>
+    <button type="button" data-tab="disputes">Споры</button>
+    <button type="button" data-tab="topups">Пополнения</button>
+    <button type="button" data-tab="rules">Правила</button>
+  </nav>
+
+  <section class="tab" id="tab-findings">
+    <div class="filters">
+      <label>Статус <select id="f-status">
+        <option value="open">Открытые</option><option value="ignored">Скрытые</option>
+        <option value="resolved">Решённые</option><option value="all">Все</option>
+      </select></label>
+      <label>Важность <select id="f-severity">
+        <option value="">Любая</option><option value="critical">Критично</option>
+        <option value="warning">Внимание</option><option value="info">Инфо</option>
+      </select></label>
+      <label>Категория <select id="f-category"><option value="">Все</option></select></label>
+      <span class="muted" id="f-total"></span>
+    </div>
+    <div id="findings" class="list"></div>
+    <div class="pager"><button type="button" id="more-btn" class="ghost" hidden>Показать ещё</button></div>
+  </section>
+  <section class="tab" id="tab-employers" hidden><div id="employers" class="list"></div></section>
+  <section class="tab" id="tab-payouts" hidden><p class="muted" id="payouts-meta"></p><div id="payouts" class="list"></div></section>
+  <section class="tab" id="tab-disputes" hidden><div id="disputes" class="list"></div></section>
+  <section class="tab" id="tab-topups" hidden><div id="topups" class="list"></div></section>
+  <section class="tab" id="tab-rules" hidden>
+    <h2>Что проверяется</h2><div id="rules" class="list"></div>
+    <h2>Пороги</h2><table class="limits" id="limits"></table>
+    <p class="muted">Пороги — ориентиры. Юридически значимые (часы, доли выручки от одного заказчика) сверьте с юристом.</p>
+  </section>
+</main>
+<div class="toast" id="toast" hidden></div>
+</body>
+</html>

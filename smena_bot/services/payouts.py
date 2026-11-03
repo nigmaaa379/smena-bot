@@ -75,9 +75,9 @@ class PayoutService:
         now = self.clock.now()
         month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
         row = await self.db.fetchone(
-            """SELECT COALESCE(SUM(CASE WHEN status = 'pending' THEN amount END), 0) AS pending,
-                      COALESCE(SUM(CASE WHEN status = 'paid' THEN amount END), 0) AS paid,
-                      COALESCE(SUM(CASE WHEN created_at >= ? THEN amount END), 0) AS month,
+            """SELECT COALESCE(SUM(CASE WHEN status = 'pending' THEN amount - instant_fee END), 0) AS pending,
+                      COALESCE(SUM(CASE WHEN status = 'paid' THEN amount - instant_fee END), 0) AS paid,
+                      COALESCE(SUM(CASE WHEN created_at >= ? THEN amount - instant_fee END), 0) AS month,
                       COUNT(*) AS completed
                FROM payouts WHERE worker_id = ?""",
             (month_start.isoformat(), worker_id),
@@ -102,6 +102,9 @@ class PayoutService:
 
     async def mark_paid(self, admin_id: int, payout_id: int) -> PayoutView:
         self._require_admin(admin_id)
+        current = await self.db.fetchone("SELECT provider_payout_id FROM payouts WHERE id = ?", (payout_id,))
+        if current is not None and current["provider_payout_id"]:
+            raise ConflictError("Выплата уже отправлена через платёжный сервис — дождитесь результата.")
         changed = await self.db.execute_rowcount(
             "UPDATE payouts SET status = 'paid', paid_at = ?, paid_by = ? WHERE id = ? AND status = 'pending'",
             (self.clock.now().isoformat(), admin_id, payout_id),
@@ -120,9 +123,15 @@ class PayoutService:
         buf = io.StringIO()
         writer = csv.writer(buf, delimiter=";")
         writer.writerow(CSV_HEADER)
+        from .wallet import payout_destination
+
         for v in reversed(views):  # от старых к новым
+            dest = await payout_destination(self.db, v.worker.id)
+            # Для ручного перевода — СБП из кошелька; карта (токен ЮKassa) вручную недоступна.
+            phone = dest.phone if dest and not dest.token else v.worker.phone
+            bank = (dest.bank if not dest.token else f"{dest.title} (только через ЮKassa)") if dest else ""
             writer.writerow([csv_safe(x) for x in (
                 v.payout.id, f"{v.payout.created_at:%d.%m.%Y}", f"{v.shift.starts_at:%d.%m.%Y}", v.shift.title,
-                v.worker.full_name, v.worker.inn, v.worker.phone, v.worker.payout_bank or "", v.payout.amount,
+                v.worker.full_name, v.worker.inn, phone, bank, v.payout.net,
             )])
         return buf.getvalue().encode("utf-8-sig"), len(views)

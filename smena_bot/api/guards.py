@@ -18,11 +18,11 @@ def principal(request: web.Request) -> Principal:
 
 def is_admin(request: web.Request) -> bool:
     found = request.get(PRINCIPAL)
-    return found is not None and found.telegram_id in ctx(request).services.settings.admin_ids
+    return found is not None and found.user_id in ctx(request).services.settings.admin_ids
 
 
 async def current_user(request: web.Request) -> User:
-    user = await ctx(request).services.users.get(principal(request).telegram_id)
+    user = await ctx(request).services.users.get(principal(request).user_id)
     if user is None:
         raise ApiError(403, "registration_required", "Сначала заполните профиль.")
     return user
@@ -43,7 +43,7 @@ async def current_employer(request: web.Request) -> User:
 
 
 def require_admin(request: web.Request) -> int:
-    telegram_id = principal(request).telegram_id  # аноним — 401, не администратор — 403
+    user_id = principal(request).user_id  # аноним — 401, не администратор — 403
     if not is_admin(request):
         raise forbidden()
-    return telegram_id
+    return user_id

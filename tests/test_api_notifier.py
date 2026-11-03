@@ -6,7 +6,7 @@ import pytest
 from smena_bot.api.app import create_app
 from smena_bot.bot.notifier import TelegramNotifier
 from tests.api_client import ApiClient
-from tests.factories import SIMF, make_employer, make_shift, make_worker
+from tests.factories import SIMF, company_body, make_employer, make_shift, make_worker
 
 ADMIN, EMPLOYER, WORKER, NEIGHBOUR = 999, 200, 100, 101
 
@@ -58,8 +58,8 @@ async def test_new_shift_is_broadcast_to_city_workers(telegram_api):
 async def test_employer_registration_reaches_admin(telegram_api):
     api, harness = telegram_api
     token = await api.login(EMPLOYER)
-    form = {"role": "employer", "consent": True, "company_name": "ООО Ромашка", "contact_name": "Анна Смирнова",
-            "phone": "+79787654321", "city": "Ялта", "inn": "7707083893"}
+    form = {"role": "employer", "consent": True, "contact_name": "Анна Смирнова",
+            "phone": "+79787654321", "city": "Ялта", "company": company_body()}
     status, _, _ = await api.post("/api/v1/me/registration", form, token=token)
     assert status == 201
     assert "Новая компания на проверку" in harness.last_text(ADMIN)

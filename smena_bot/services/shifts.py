@@ -12,6 +12,7 @@ from ..geo import distance_m
 from ..models import Shift
 from ..regions import CITY_COORDS, MAX_DISTANCE_FROM_CITY_KM, region_of
 from .errors import DomainError, NotFoundError, PermissionDeniedError
+from .pricing import AUDIENCES, tariff
 from .users import UserService
 
 MIN_LEAD = timedelta(hours=1)        # смену нельзя опубликовать менее чем за час до начала
@@ -42,6 +43,10 @@ class ShiftDraft:
     pay: int
     slots: int
     description: str = ""
+    guarantee: bool = False    # гарантия выхода (на тарифе «Сеть» включена всегда)
+    urgent: bool = False       # «Срочно»
+    insurance: bool = False    # страховка от несчастного случая
+    audience: str = "all"      # all | team — только своей команде
 
 
 class ShiftService:
@@ -83,6 +88,8 @@ class ShiftService:
             raise DomainError(f"Оплата за смену — от {MIN_PAY} до {MAX_PAY} ₽.")
         if not 1 <= draft.slots <= MAX_SLOTS:
             raise DomainError(f"Количество мест — от 1 до {MAX_SLOTS}.")
+        if draft.audience not in AUDIENCES:
+            raise DomainError("Кому показать смену: всем исполнителям или только своей команде.")
         self.validate_time(draft.starts_at, draft.ends_at)
         self.validate_location(draft.city, draft.lat, draft.lon)
 
@@ -98,20 +105,54 @@ class ShiftService:
 
     # --- команды -------------------------------------------------------------
     async def create(self, employer_id: int, draft: ShiftDraft) -> Shift:
-        await self._require_active_employer(employer_id)
+        employer = await self._require_active_employer(employer_id)
         self.validate(draft)
+        guarantee = draft.guarantee or (self.settings.tariffs_enabled and tariff(employer.tariff).guarantee_included)
+        now = self.clock.now().isoformat()
+        # Без обязательной оплаты смена видна сразу; иначе — после оплаты (EscrowService._apply).
+        published_at = None if self.settings.funding_required else now
         shift_id = await self.db.execute(
             """INSERT INTO shifts (employer_id, title, category, region, city, address, lat, lon,
-                                   starts_at, ends_at, pay, slots, description, checkin_code, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                   starts_at, ends_at, pay, slots, description, checkin_code, created_at,
+                                   audience, guarantee, urgent, insurance, published_at, rest_notified)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 employer_id, draft.title, draft.category, region_of(draft.city), draft.city,
                 draft.address, draft.lat, draft.lon, draft.starts_at.isoformat(),
                 draft.ends_at.isoformat(), draft.pay, draft.slots, draft.description,
-                f"{secrets.randbelow(10_000):04d}", self.clock.now().isoformat(),
+                f"{secrets.randbelow(10_000):04d}", now, draft.audience, int(guarantee), int(draft.urgent),
+                int(draft.insurance), published_at,
+                1 if published_at is None else self.rest_flag(draft.urgent, draft.audience),
             ),
         )
         return await self.require(shift_id)
+
+    def rest_flag(self, urgent: bool, audience: str) -> int:
+        """0 — смену сначала увидят своя команда и «Надёжные», остальным разошлём позже."""
+        early = self.settings.tariffs_enabled and self.settings.early_access_min > 0
+        return 0 if early and not urgent and audience == "all" else 1
+
+    async def mark_published(self, shift_id: int) -> None:
+        """Смена оплачена — с этого момента её видят исполнители (отсчёт раннего доступа)."""
+        shift = await self.require(shift_id)
+        await self.db.execute(
+            "UPDATE shifts SET published_at = ?, rest_notified = ? WHERE id = ?",
+            (self.clock.now().isoformat(), self.rest_flag(shift.urgent, shift.audience), shift_id))
+
+    async def claim_second_wave(self) -> list[Shift]:
+        """Смены, у которых закончился ранний доступ: пора разослать всем остальным. Флаг ставится атомарно."""
+        cut = (self.clock.now() - timedelta(minutes=self.settings.early_access_min)).isoformat()
+        rows = await self.db.fetchall(
+            "SELECT id FROM shifts WHERE rest_notified = 0 AND status = 'open' AND published_at IS NOT NULL "
+            "AND published_at <= ? ORDER BY id LIMIT 50", (cut,))
+        claimed = []
+        for row in rows:
+            if await self.db.execute_rowcount(
+                    "UPDATE shifts SET rest_notified = 1 WHERE id = ? AND rest_notified = 0", (row["id"],)) == 1:
+                shift = await self.require(row["id"])
+                if shift.starts_at > self.clock.now():
+                    claimed.append(shift)
+        return claimed
 
     # --- запросы -------------------------------------------------------------
     async def get(self, shift_id: int) -> Shift | None:
@@ -125,15 +166,40 @@ class ShiftService:
         return shift
 
     async def list_open(
-        self, city: str, *, category: str | None = None, limit: int = 10, offset: int = 0
+        self, city: str, *, category: str | None = None, limit: int = 10, offset: int = 0,
+        viewer_id: int | None = None, priority: bool = False,
     ) -> list[Shift]:
-        """Открытые будущие смены со свободными местами, ближайшие — первыми."""
-        sql = _SELECT + " WHERE s.status = 'open' AND s.city = ? AND s.starts_at > ?"
-        params: list = [city, self.clock.now().isoformat()]
+        """Открытые будущие смены со свободными местами: «Срочно» и ближайшие — первыми.
+        Смены «только для команды» видят её участники; в первые early_access_min минут после
+        публикации смену видят только своя команда компании и «Надёжные» (priority)."""
+        now = self.clock.now()
+        # С гарантией выхода смену можно взять на замену и после начала (bookings.booking_open).
+        sql = _SELECT + (" WHERE s.status = 'open' AND s.city = ? AND (s.starts_at > ? OR (s.guarantee = 1 "
+                         "AND s.starts_at > ? AND s.ends_at > ?))")
+        params: list = [city, now.isoformat(), (now - timedelta(hours=2)).isoformat(),
+                        (now + timedelta(hours=1)).isoformat()]
+        if self.settings.funding_required:
+            sql += " AND s.funded = 1"  # безопасная сделка: в поиске только оплаченные смены
         if category:
             sql += " AND s.category = ?"
             params.append(category)
-        sql = f"SELECT * FROM ({sql}) WHERE booked < slots ORDER BY starts_at, id LIMIT ? OFFSET ?"
+        member = ("EXISTS (SELECT 1 FROM team_members t WHERE t.employer_id = s.employer_id "
+                  "AND t.worker_id = ? AND t.status = 'active')")
+        if viewer_id is None:
+            sql += " AND s.audience = 'all'"
+        else:
+            sql += (f" AND (s.audience = 'all' OR {member}) AND NOT EXISTS (SELECT 1 FROM team_members t "
+                    "WHERE t.employer_id = s.employer_id AND t.worker_id = ? AND t.status = 'hired')")
+            params += [viewer_id, viewer_id]
+        if self.settings.tariffs_enabled and self.settings.early_access_min > 0 and not priority:
+            cut = (now - timedelta(minutes=self.settings.early_access_min)).isoformat()
+            sql += " AND (s.urgent = 1 OR s.audience = 'team' OR s.published_at IS NULL OR s.published_at <= ?"
+            params.append(cut)
+            if viewer_id is not None:
+                sql += f" OR {member}"
+                params.append(viewer_id)
+            sql += ")"
+        sql = f"SELECT * FROM ({sql}) WHERE booked < slots ORDER BY urgent DESC, starts_at, id LIMIT ? OFFSET ?"
         params += [limit, offset]
         return [Shift.from_row(r) for r in await self.db.fetchall(sql, params)]
 

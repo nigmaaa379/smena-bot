@@ -26,7 +26,11 @@ from smena_bot.services.container import Services
 
 @pytest.fixture
 def settings():
-    return Settings(bot_token="42:TEST", admin_ids=frozenset({999}))
+    # access-токен живёт долго: тесты двигают часы на дни вперёд; короткий срок проверяется отдельно
+    return Settings(bot_token="42:TEST", admin_ids=frozenset({999}), access_ttl_min=30 * 24 * 60,
+                    email_sender="fake", sms_sender="fake", oauth_fake=1, apple_fake=1,
+                    public_url="http://testserver", npd_check="fake", registry_fake=1, offer_required=0,
+                    early_access_min=0, payout_delay_h=0)
 
 
 @pytest.fixture

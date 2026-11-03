@@ -145,7 +145,8 @@ async def test_employer_lists_own_shifts_and_roster(world):
     assert status == 200
     entry = body["data"][0]
     assert entry["status"] == "booked" and entry["rated"] is False
-    assert entry["worker"]["name"] == "Иван Петров" and entry["worker"]["phone"] == "+79781234567"
+    assert entry["worker"]["name"] == "Иван Петров" and entry["worker"]["phone"] == ""
+    assert entry["worker"]["phone_hidden"] is True and entry["worker"]["level"] == "new"
     status, _, _ = await api.get(f"/api/v1/shifts/{shift.id}/bookings", token=tokens[WORKER])
     assert status == 403
     await make_employer(services, user_id=OTHER)

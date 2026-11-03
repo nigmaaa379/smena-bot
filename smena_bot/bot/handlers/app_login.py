@@ -44,8 +44,13 @@ async def login_link(message: Message, command: CommandObject, services: Service
 
 
 async def login_decision(call: CallbackQuery, callback_data: AppLoginCb, services: Services) -> None:
-    decide = services.auth.approve if callback_data.ok else services.auth.deny
-    if not await decide(callback_data.id, call.from_user.id):
+    if callback_data.ok:
+        sender = call.from_user
+        display = f"@{sender.username}" if sender.username else (sender.full_name or "")
+        decided = await services.auth.approve(callback_data.id, sender.id, display)
+    else:
+        decided = await services.auth.deny(callback_data.id, call.from_user.id)
+    if not decided:
         await call.answer()
         await call.message.edit_text(EXPIRED_TEXT)
         return

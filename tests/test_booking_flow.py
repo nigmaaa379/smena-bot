@@ -47,7 +47,11 @@ async def test_search_book_and_see_in_my_shifts(harness):
     assert "записался" in h.last_text(EMPLOYER)
     await h.send(WORKER, kb.BTN_MY_SHIFTS)
     assert "Комплектовщик" in h.last_text(WORKER)
-    assert "+79787654321" in h.last_text(WORKER)  # телефон работодателя виден исполнителю
+    # Контакты скрыты до первой совместной смены — открываются за 2 часа до начала.
+    assert "+79787654321" not in h.last_text(WORKER) and "откроется за 2 часа" in h.last_text(WORKER)
+    h.services.clock.advance(shift.starts_at - h.services.clock.now() - timedelta(hours=2))
+    await h.send(WORKER, kb.BTN_MY_SHIFTS)
+    assert "+79787654321" in h.last_text(WORKER)
     assert len(await h.services.bookings.roster(shift.id)) == 1
 
 
@@ -134,7 +138,11 @@ async def test_employer_sees_roster_and_cancels_shift(harness):
     await h.send(EMPLOYER, kb.BTN_EMPLOYER_SHIFTS)
     await h.click(EMPLOYER, "Официант")
     text = h.last_text(EMPLOYER)
-    assert "Иван Петров" in text and "+79781234567" in text
+    assert "Иван Петров" in text and "+79781234567" not in text and "📵" in text
+    await h.services.team.code(EMPLOYER)
+    await h.services.team.join(WORKER, (await h.services.users.require(EMPLOYER)).team_code)
+    await h.click(EMPLOYER, "Официант")
+    assert "+79781234567" in h.last_text(EMPLOYER)  # своей команде — сразу
     await h.click(EMPLOYER, "Отменить смену")
     await h.click(EMPLOYER, "Да, отменить смену")
     assert "отменил смену" in h.last_text(WORKER)
