@@ -75,9 +75,9 @@ class PayoutService:
         now = self.clock.now()
         month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
         row = await self.db.fetchone(
-            """SELECT COALESCE(SUM(CASE WHEN status = 'pending' THEN amount END), 0) AS pending,
-                      COALESCE(SUM(CASE WHEN status = 'paid' THEN amount END), 0) AS paid,
-                      COALESCE(SUM(CASE WHEN created_at >= ? THEN amount END), 0) AS month,
+            """SELECT COALESCE(SUM(CASE WHEN status = 'pending' THEN amount - instant_fee END), 0) AS pending,
+                      COALESCE(SUM(CASE WHEN status = 'paid' THEN amount - instant_fee END), 0) AS paid,
+                      COALESCE(SUM(CASE WHEN created_at >= ? THEN amount - instant_fee END), 0) AS month,
                       COUNT(*) AS completed
                FROM payouts WHERE worker_id = ?""",
             (month_start.isoformat(), worker_id),
@@ -132,6 +132,6 @@ class PayoutService:
             bank = (dest.bank if not dest.token else f"{dest.title} (только через ЮKassa)") if dest else ""
             writer.writerow([csv_safe(x) for x in (
                 v.payout.id, f"{v.payout.created_at:%d.%m.%Y}", f"{v.shift.starts_at:%d.%m.%Y}", v.shift.title,
-                v.worker.full_name, v.worker.inn, phone, bank, v.payout.amount,
+                v.worker.full_name, v.worker.inn, phone, bank, v.payout.net,
             )])
         return buf.getvalue().encode("utf-8-sig"), len(views)
