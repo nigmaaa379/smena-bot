@@ -12,6 +12,8 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from ...categories import CATEGORIES
 from ...services.container import Services
 from ...services.errors import DomainError
+from ...services.pricing import Options, tariff
+from ...services.pricing import quote as price_quote
 from ...services.shifts import MAX_SLOTS, MAX_PAY, MIN_PAY, ShiftDraft
 from ...services.validation import parse_positive_int, parse_shift_date, parse_time_range
 from .. import keyboards as kb
@@ -28,13 +30,71 @@ class PublishCb(CallbackData, prefix="pub"):
     ok: bool
 
 
+class OptionCb(CallbackData, prefix="opt"):
+    name: str  # guarantee | urgent | insurance | team
+
+
+OPTION_TITLES = {
+    "guarantee": "🛟 Гарантия выхода",
+    "urgent": "🔥 Срочно",
+    "insurance": "🩺 Страховка НС",
+    "team": "👥 Только своей команде",
+}
+
+
 def _draft_from(data: dict) -> ShiftDraft:
     return ShiftDraft(
         title=data["title"], category=data["category"], city=data["city"], address=data["address"],
         lat=data["lat"], lon=data["lon"], starts_at=datetime.fromisoformat(data["starts_at"]),
         ends_at=datetime.fromisoformat(data["ends_at"]), pay=data["pay"], slots=data["slots"],
-        description=data.get("description", ""),
+        description=data.get("description", ""), guarantee=bool(data.get("opt_guarantee")),
+        urgent=bool(data.get("opt_urgent")), insurance=bool(data.get("opt_insurance")),
+        audience="team" if data.get("opt_team") else "all",
     )
+
+
+async def _confirm_view(data: dict, services: Services, employer_id: int) -> tuple[str, InlineKeyboardMarkup]:
+    """Предпросмотр смены с опциями и расшифровкой цены по тарифу компании."""
+    draft = _draft_from(data)
+    employer = await services.users.get(employer_id)
+    t = tariff(employer.tariff if employer else None)
+    included = services.settings.tariffs_enabled and t.guarantee_included
+    preview = shift_card(_PreviewShift(draft), show_slots=False, badges=False)
+    text = f"Проверьте смену:\n\n{preview}\n👥 Мест: {draft.slots}"
+    chosen = [OPTION_TITLES[k] for k in OPTION_TITLES if data.get(f"opt_{k}")]
+    if included and not data.get("opt_guarantee"):
+        chosen.insert(0, OPTION_TITLES["guarantee"] + " (входит в «Сеть»)")
+    if chosen:
+        text += "\n" + " · ".join(chosen)
+    if services.escrow.enabled:
+        options = Options(guarantee=draft.guarantee or included, urgent=draft.urgent, insurance=draft.insurance,
+                          audience=draft.audience)
+        b = price_quote(draft.pay, draft.slots, options, services.billing.rates(employer))
+        text += f"\n\n💳 <b>К оплате: {b.total} ₽</b>\n" + messages.breakdown_text(b)
+    rows = []
+    if services.settings.tariffs_enabled:
+        toggles = []
+        for key, title in OPTION_TITLES.items():
+            if key == "guarantee" and included:
+                continue
+            mark = "✅ " if data.get(f"opt_{key}") else ""
+            toggles.append(InlineKeyboardButton(text=mark + title, callback_data=OptionCb(name=key).pack()))
+        rows += [toggles[i:i + 2] for i in range(0, len(toggles), 2)]
+    rows.append([InlineKeyboardButton(text="✅ Опубликовать", callback_data=PublishCb(ok=True).pack()),
+                 InlineKeyboardButton(text="✖️ Отменить", callback_data=PublishCb(ok=False).pack())])
+    return text, InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def shift_option(call: CallbackQuery, callback_data: OptionCb, state: FSMContext, services: Services) -> None:
+    if callback_data.name not in OPTION_TITLES:
+        await call.answer()
+        return
+    key = f"opt_{callback_data.name}"
+    data = await state.get_data()
+    await state.update_data(**{key: not data.get(key)})
+    text, markup = await _confirm_view(await state.get_data(), services, call.from_user.id)
+    await call.answer()
+    await call.message.edit_text(text, reply_markup=markup)
 
 
 async def start_create(message: Message, state: FSMContext, services: Services) -> None:
@@ -166,15 +226,8 @@ async def shift_description(message: Message, state: FSMContext, services: Servi
         return
     await state.update_data(description=description)
     await state.set_state(CreateShift.confirm)
-    draft = _draft_from(await state.get_data())
-    preview = shift_card(_PreviewShift(draft), show_slots=False)
-    await message.answer(
-        f"Проверьте смену:\n\n{preview}\n👥 Мест: {draft.slots}",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="✅ Опубликовать", callback_data=PublishCb(ok=True).pack()),
-            InlineKeyboardButton(text="✖️ Отменить", callback_data=PublishCb(ok=False).pack()),
-        ]]),
-    )
+    text, markup = await _confirm_view(await state.get_data(), services, message.from_user.id)
+    await message.answer(text, reply_markup=markup)
 
 
 async def shift_publish(call: CallbackQuery, callback_data: PublishCb, state: FSMContext, services: Services) -> None:
@@ -266,16 +319,24 @@ async def _own_shift(call: CallbackQuery, services: Services, shift_id: int):
     return shift
 
 
-def roster_text(roster) -> str:
+def roster_text(roster, contacts: set[int] | None = None) -> str:
+    """contacts — исполнители, чьи телефоны уже открыты (TeamService.contacts_open); None — все."""
     if not roster:
         return "Пока никто не записался."
     lines = []
+    hidden = False
     for i, item in enumerate(roster, 1):
         rating = f" ⭐{item.worker.rating}" if item.worker.rating is not None else ""
+        visible = contacts is None or item.worker.id in contacts
+        hidden = hidden or not visible
+        phone = item.worker.phone if visible else "📵"
         lines.append(
-            f"{i}. {h(item.worker.full_name)}{rating} · {item.worker.phone} — "
+            f"{i}. {h(item.worker.full_name)}{rating} · {phone} — "
             f"{ROSTER_STATUS.get(item.booking.status, item.booking.status)}"
         )
+    if hidden:
+        lines.append("\n📵 Телефон откроется за 2 часа до начала первой смены с исполнителем. "
+                     "Своей команде — сразу.")
     return "\n".join(lines)
 
 
@@ -299,8 +360,10 @@ async def employer_shift_detail(call: CallbackQuery, callback_data: kb.EmpShiftC
     markup = employer_shift_kb(shift, roster, services)
     if services.settings.funding_required and shift.status == "open":
         status += await _funding_line(call, services, shift, markup)
+    contacts = {item.worker.id for item in roster
+                if await services.team.contacts_open(shift.employer_id, item.worker.id, shift)}
     await call.message.answer(
-        f"{shift_card(shift)}{status}\n\n<b>Исполнители</b>\n{roster_text(roster)}",
+        f"{shift_card(shift)}{status}\n\n<b>Исполнители</b>\n{roster_text(roster, contacts)}",
         reply_markup=markup,
     )
 
@@ -377,4 +440,5 @@ def create_router() -> Router:
     router.message.register(shift_location_text, CreateShift.location)
     router.message.register(shift_description, CreateShift.description, F.text)
     router.callback_query.register(shift_publish, PublishCb.filter(), CreateShift.confirm)
+    router.callback_query.register(shift_option, OptionCb.filter(), CreateShift.confirm)
     return router

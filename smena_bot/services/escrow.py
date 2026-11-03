@@ -15,8 +15,9 @@
 """
 from __future__ import annotations
 
+import json
 import logging
-import math
+import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -27,8 +28,13 @@ from ..models import Booking, Deposit, Dispute, Payout, Shift, User
 from .bookings import ACTIVE, BookingService
 from .errors import ConflictError, DomainError, NotFoundError, PermissionDeniedError
 from .payments import CANCELLED, PENDING, SUCCEEDED, PaymentError, PaymentProvider
+from .pricing import Breakdown, Options, Rates, Worked, actual, flat_rates
+from .pricing import quote as price_quote
 from .shifts import ShiftService
 from .users import UserService
+from .wallet import credit_balance, debit_balance, payment_card, payout_destination
+
+FUNDING_SOURCES = ("checkout", "card", "balance")
 
 log = logging.getLogger(__name__)
 
@@ -48,14 +54,7 @@ WORKER_DISPUTABLE = ("checked_in", "checked_out", "no_show")
 EMPLOYER_DISPUTABLE = ("checked_in", "checked_out")
 
 
-@dataclass(frozen=True)
-class Quote:
-    amount: int   # фонд оплаты исполнителям
-    fee: int      # комиссия сервиса
-
-    @property
-    def total(self) -> int:
-        return self.amount + self.fee
+Quote = Breakdown  # фонд оплаты (amount), всё, что берёт сервис (fee, с НДС), итого (total)
 
 
 @dataclass(frozen=True)
@@ -63,9 +62,10 @@ class Funding:
     """Оплата смены глазами работодателя."""
 
     shift: Shift
-    quote: Quote
+    quote: Breakdown          # сколько платить сейчас (или сколько заплачено — по ставкам депозита)
     deposit: Deposit | None
     required: bool
+    charged: Breakdown | None = None   # фактическая цена после расчёта по смене
 
     @property
     def status(self) -> str:
@@ -99,6 +99,10 @@ class DisputeView:
 
 
 class EscrowService:
+    documents = None  # DocumentService — назначается в Services.build
+    team = None       # TeamService — ставка «своя команда» при расчёте и начисления
+    billing = None    # BillingService — ставки тарифа компании
+
     def __init__(self, db: Database, clock: Clock, settings: Settings, users: UserService,
                  shifts: ShiftService, bookings: BookingService, provider: PaymentProvider | None) -> None:
         self.db = db
@@ -119,9 +123,27 @@ class EscrowService:
         return self.provider
 
     # --- оплата смены --------------------------------------------------------------------
-    def quote(self, shift: Shift) -> Quote:
-        amount = shift.pay * shift.slots
-        return Quote(amount, math.ceil(amount * self.settings.escrow_fee_pct / 100))
+    @staticmethod
+    def options(shift: Shift) -> Options:
+        return Options(guarantee=shift.guarantee, urgent=shift.urgent, insurance=shift.insurance,
+                       audience=shift.audience)
+
+    async def rates(self, shift: Shift) -> Rates:
+        if self.billing is None or not self.settings.tariffs_enabled:
+            return flat_rates(self.settings.escrow_fee_pct)
+        return self.billing.rates(await self.users.get(shift.employer_id))
+
+    async def quote(self, shift: Shift) -> Breakdown:
+        """Цена смены по текущему тарифу компании: резерв по максимальной ставке."""
+        return price_quote(shift.pay, shift.slots, self.options(shift), await self.rates(shift))
+
+    @staticmethod
+    def _terms(deposit: Deposit) -> tuple[Rates, Options] | None:
+        """Ставки и опции, зафиксированные при оплате. None — депозит единой комиссии (PRICING=flat)."""
+        if not deposit.rates:
+            return None
+        data = json.loads(deposit.rates)
+        return Rates.from_json(data.get("rates"), flat_rates(0)), Options(**data.get("options", {}))
 
     async def deposit_for(self, shift_id: int) -> Deposit | None:
         """Актуальный депозит смены: живой, а если таких нет — последний отменённый."""
@@ -132,7 +154,23 @@ class EscrowService:
         return Deposit.from_row(row) if row else None
 
     async def funding(self, shift: Shift) -> Funding:
-        return Funding(shift, self.quote(shift), await self.deposit_for(shift.id), self.settings.funding_required)
+        deposit = await self.deposit_for(shift.id)
+        terms = self._terms(deposit) if deposit and deposit.status != "cancelled" else None
+        quote = price_quote(shift.pay, shift.slots, terms[1], terms[0]) if terms else await self.quote(shift)
+        charged = None
+        if deposit and deposit.status == "settled" and terms:
+            charged = actual(await self._worked(shift), terms[1], terms[0])
+        return Funding(shift, quote, deposit, self.settings.funding_required, charged)
+
+    async def _worked(self, shift: Shift) -> list[Worked]:
+        rows = await self.db.fetchall(
+            """SELECT p.amount, p.worker_id FROM payouts p JOIN bookings b ON b.id = p.booking_id
+               WHERE b.shift_id = ? ORDER BY p.id""", (shift.id,))
+        worked = []
+        for r in rows:
+            team = await self.team.is_team(shift.employer_id, r["worker_id"], shift.starts_at) if self.team else False
+            worked.append(Worked(r["amount"], team))
+        return worked
 
     async def _own_shift(self, employer_id: int, shift_id: int) -> Shift:
         shift = await self.shifts.require(shift_id)
@@ -140,10 +178,14 @@ class EscrowService:
             raise NotFoundError("Смена не найдена.")
         return shift
 
-    async def start_funding(self, employer_id: int, shift_id: int) -> tuple[Funding, bool]:
-        """Создать оплату смены у провайдера. Повторный вызов возвращает ту же ссылку на оплату.
+    async def start_funding(self, employer_id: int, shift_id: int, *, source: str = "checkout",
+                            method_id: int | None = None) -> tuple[Funding, bool]:
+        """Оплатить смену: на странице платёжного партнёра (checkout), сохранённой картой (card)
+        или с баланса компании (balance). Повторный вызов checkout возвращает ту же ссылку на оплату.
         Второй элемент — True, если оплата прошла сразу (смену пора показать исполнителям)."""
         provider = self._provider()
+        if source not in FUNDING_SOURCES:
+            raise DomainError("Неизвестный способ оплаты.")
         shift = await self._own_shift(employer_id, shift_id)
         if shift.funded:
             raise ConflictError("Смена уже оплачена.")
@@ -154,9 +196,32 @@ class EscrowService:
         existing = await self.deposit_for(shift.id)
         if existing and existing.status == PENDING:
             existing, funded = await self._sync(existing)
-            if existing.status == PENDING or funded:
+            if funded:
                 return await self.funding(await self.shifts.require(shift.id)), funded
-        quote = self.quote(shift)
+            if existing.status == PENDING and source == "checkout" and existing.source == "checkout":
+                return await self.funding(await self.shifts.require(shift.id)), False
+            if existing.status == PENDING:
+                # Сменили способ оплаты: прошлую попытку нужно отменить, иначе деньги спишутся дважды.
+                try:
+                    result = await provider.cancel_payment(existing.provider_payment_id,
+                                                           idempotence_key=f"cancel-{existing.id}")
+                except PaymentError:
+                    result = None
+                if result is None or result.status == PENDING:
+                    raise ConflictError("Предыдущая оплата ещё не завершена. Завершите её на странице оплаты "
+                                        "или подождите, пока платёжный сервис её отменит.")
+                existing, funded = await self._apply(existing, result.status)
+                if funded:
+                    return await self.funding(await self.shifts.require(shift.id)), funded
+        quote = await self.quote(shift)
+        rates = await self.rates(shift)
+        # Единая комиссия (flat) считается по-старому; тарифы — фиксируем ставки и опции на момент оплаты.
+        terms = (json.dumps({"rates": rates.to_json(), "options": self.options(shift).__dict__}, ensure_ascii=False)
+                 if rates.tariff != "flat" else None)
+        now = self.clock.now().isoformat()
+        if source == "balance":
+            return await self._fund_from_balance(employer_id, shift, quote, now, terms)
+        card = await payment_card(self.db, employer_id, method_id) if source == "card" else None
         attempt = (await self.db.fetchone("SELECT COUNT(*) AS n FROM escrow_deposits WHERE shift_id = ?",
                                           (shift.id,)))["n"] + 1
         result = await provider.create_payment(
@@ -164,15 +229,38 @@ class EscrowService:
             description=f"НаСмену: оплата смены №{shift.id} «{shift.title}»",
             idempotence_key=f"deposit-{shift.id}-{attempt}",
             metadata={"shift_id": str(shift.id), "employer_id": str(employer_id)},
+            payment_method_id=card.token if card else None,
         )
         deposit_id = await self.db.execute(
             """INSERT INTO escrow_deposits (shift_id, employer_id, amount, fee, status, provider,
-                   provider_payment_id, provider_deal_id, confirmation_url, created_at)
-               VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)""",
+                   provider_payment_id, provider_deal_id, confirmation_url, source, method_id, created_at, rates)
+               VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)""",
             (shift.id, employer_id, quote.amount, quote.fee, provider.name, result.id, result.deal_id,
-             result.confirmation_url, self.clock.now().isoformat()),
+             result.confirmation_url, source, card.id if card else None, now, terms),
         )
         deposit, funded = await self._apply(await self._deposit(deposit_id), result.status)
+        return await self.funding(await self.shifts.require(shift.id)), funded
+
+    async def _fund_from_balance(self, employer_id: int, shift: Shift, quote: Breakdown, now: str,
+                                 terms: str | None = None) -> tuple[Funding, bool]:
+        if not await debit_balance(self.db, now, employer_id, quote.total, kind="funding", shift_id=shift.id,
+                                   comment=f"Оплата смены №{shift.id}"):
+            row = await self.db.fetchone("SELECT available FROM balances WHERE user_id = ?", (employer_id,))
+            available = row["available"] if row else 0
+            raise ConflictError(f"На балансе недостаточно денег: нужно {quote.total} ₽, доступно {available} ₽. "
+                                "Пополните баланс по счёту или оплатите картой.")
+        try:
+            deposit_id = await self.db.execute(
+                """INSERT INTO escrow_deposits (shift_id, employer_id, amount, fee, status, provider, source,
+                       created_at, rates) VALUES (?, ?, ?, ?, 'pending', 'balance', 'balance', ?, ?)""",
+                (shift.id, employer_id, quote.amount, quote.fee, now, terms),
+            )
+        except sqlite3.IntegrityError:
+            # Параллельная оплата той же смены успела раньше — возвращаем списанное.
+            await credit_balance(self.db, now, employer_id, quote.total, kind="adjustment", shift_id=shift.id,
+                                 comment=f"Повторная оплата смены №{shift.id} отменена")
+            raise ConflictError("Смена уже оплачивается.") from None
+        _, funded = await self._apply(await self._deposit(deposit_id), SUCCEEDED)
         return await self.funding(await self.shifts.require(shift.id)), funded
 
     async def refresh_funding(self, employer_id: int, shift_id: int) -> tuple[Funding, bool]:
@@ -206,6 +294,8 @@ class EscrowService:
                 funded = await self.db.execute_rowcount(
                     "UPDATE shifts SET funded = 1 WHERE id = ? AND funded = 0 AND status = 'open'",
                     (deposit.shift_id,)) == 1
+                if funded:
+                    await self.shifts.mark_published(deposit.shift_id)
                 log.info("shift %s funded: deposit %s, %s ₽", deposit.shift_id, deposit.id, deposit.total)
         elif status == CANCELLED:
             await self.db.execute(
@@ -386,11 +476,16 @@ class EscrowService:
         if booking.status == "no_show" and worker_amount > 0:
             # Невыход оказался ошибочным — снимаем штраф.
             await self.db.execute("UPDATE users SET strikes = MAX(strikes - 1, 0) WHERE id = ?", (booking.worker_id,))
-        if worker_amount > 0:
+        if worker_amount > 0 and self.team is not None:
+            await self.team.accrue(booking.id, booking.worker_id, worker_amount)
+            await self.team.on_completed(booking.id)
+        elif worker_amount > 0:
             await self.db.execute(
                 "INSERT OR IGNORE INTO payouts (booking_id, worker_id, amount, created_at) VALUES (?, ?, ?, ?)",
                 (booking.id, booking.worker_id, worker_amount, now),
             )
+        if worker_amount > 0 and self.documents is not None:
+            await self.documents.safe(self.documents.on_completed, booking.id, "dispute")
         log.info("dispute %s resolved by %s: worker gets %s of %s", dispute_id, admin_id, worker_amount, shift.pay)
         return await self.require_dispute(dispute_id)
 
@@ -402,8 +497,9 @@ class EscrowService:
             return []
         sql = """SELECT p.*, s.id AS s_id FROM payouts p JOIN bookings b ON b.id = p.booking_id
                  JOIN shifts s ON s.id = b.shift_id
-                 WHERE p.status = 'pending' AND s.funded = 1 AND p.payout_attempts < ?"""
-        params: list = [self.settings.payout_max_attempts]
+                 WHERE p.status = 'pending' AND s.funded = 1 AND p.payout_attempts < ?
+                   AND (p.available_at IS NULL OR p.available_at <= ?)"""
+        params: list = [self.settings.payout_max_attempts, self.clock.now().isoformat()]
         if booking_id is not None:
             sql += " AND p.booking_id = ?"
             params.append(booking_id)
@@ -420,14 +516,15 @@ class EscrowService:
             if payout.provider_payout_id:
                 result = await provider.get_payout(payout.provider_payout_id)
             else:
-                worker = await self.db.fetchone("SELECT phone, payout_bank FROM users WHERE id = ?", (payout.worker_id,))
-                if not worker or not worker["payout_bank"]:
+                dest = await payout_destination(self.db, payout.worker_id)
+                if dest is None:
                     await self.db.execute("UPDATE payouts SET payout_error = ? WHERE id = ?",
-                                          ("Исполнитель не указал банк для выплаты по СБП", payout.id))
+                                          ("Исполнитель не указал, куда выплачивать: банк для СБП или карту", payout.id))
                     return False
                 deposit = await self.deposit_for(shift_id)
+                await self.db.execute("UPDATE payouts SET method_id = ? WHERE id = ?", (dest.method_id, payout.id))
                 result = await provider.create_payout(
-                    amount=payout.amount, phone=worker["phone"], bank=worker["payout_bank"],
+                    amount=payout.net, phone=dest.phone, bank=dest.bank, payout_token=dest.token,
                     deal_id=deposit.provider_deal_id if deposit else None,
                     description=f"НаСмену: оплата смены, выплата №{payout.id}",
                     idempotence_key=f"payout-{payout.id}-{payout.payout_attempts + 1}",
@@ -481,24 +578,43 @@ class EscrowService:
             """SELECT COALESCE(SUM(p.amount), 0) AS n FROM payouts p JOIN bookings b ON b.id = p.booking_id
                WHERE b.shift_id = ?""", (deposit.shift_id,)))["n"]
         refund = max(deposit.amount - spent, 0)
-        # Комиссию возвращаем, если смена не состоялась вовсе.
-        if spent == 0:
-            refund += deposit.fee
+        terms = self._terms(deposit)
+        if terms is None:
+            # Единая комиссия: возвращаем её, только если смена не состоялась вовсе.
+            fee_charged = deposit.fee if spent else 0
+        else:
+            # Тарифы: фактическая комиссия по каждому вышедшему исполнителю (новая пара или своя команда),
+            # опции — только за состоявшиеся места. Резерв сверх этого возвращается.
+            shift = await self.shifts.require(deposit.shift_id)
+            fee_charged = min(actual(await self._worked(shift), terms[1], terms[0]).fee, deposit.fee)
+        refund += deposit.fee - fee_charged
         refund_id = None
-        if refund > 0:
-            try:
-                refund_id = await self._provider().refund(
-                    payment_id=deposit.provider_payment_id, amount=refund, deal_id=deposit.provider_deal_id,
-                    description=f"НаСмену: возврат остатка по смене №{deposit.shift_id}",
-                    idempotence_key=f"refund-{deposit.id}",
-                )
-            except PaymentError:
+        now = self.clock.now().isoformat()
+        if deposit.source == "balance":
+            # Оплата была с баланса — остаток возвращается туда же, без запроса к провайдеру.
+            changed = await self.db.execute_rowcount(
+                "UPDATE escrow_deposits SET status = 'settled', refunded_amount = ?, settled_at = ?, fee_charged = ? "
+                "WHERE id = ? AND status = 'succeeded'", (refund, now, fee_charged, deposit.id))
+            if changed != 1:
                 return None
-        await self.db.execute(
-            "UPDATE escrow_deposits SET status = 'settled', refunded_amount = ?, provider_refund_id = ?, settled_at = ? "
-            "WHERE id = ? AND status = 'succeeded'",
-            (refund, refund_id, self.clock.now().isoformat(), deposit.id),
-        )
+            if refund > 0:
+                await credit_balance(self.db, now, deposit.employer_id, refund, kind="refund",
+                                     shift_id=deposit.shift_id, comment=f"Остаток по смене №{deposit.shift_id}")
+        else:
+            if refund > 0:
+                try:
+                    refund_id = await self._provider().refund(
+                        payment_id=deposit.provider_payment_id, amount=refund, deal_id=deposit.provider_deal_id,
+                        description=f"НаСмену: возврат остатка по смене №{deposit.shift_id}",
+                        idempotence_key=f"refund-{deposit.id}",
+                    )
+                except PaymentError:
+                    return None
+            await self.db.execute(
+                "UPDATE escrow_deposits SET status = 'settled', refunded_amount = ?, provider_refund_id = ?, "
+                "settled_at = ?, fee_charged = ? WHERE id = ? AND status = 'succeeded'",
+                (refund, refund_id, now, fee_charged, deposit.id),
+            )
         log.info("deposit %s settled: spent %s, refunded %s", deposit.id, spent, refund)
         return await self._deposit(deposit.id)
 

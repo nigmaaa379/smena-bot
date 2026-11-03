@@ -11,7 +11,8 @@ ADMIN = 999
 
 @pytest.fixture
 def settings():
-    return Settings(bot_token="42:TEST", admin_ids=frozenset({ADMIN}), payment_provider="fake")
+    return Settings(bot_token="42:TEST", npd_check="fake", admin_ids=frozenset({ADMIN}), payment_provider="fake",
+                    access_ttl_min=30 * 24 * 60, offer_required=0, pricing="flat")
 
 
 @pytest.fixture

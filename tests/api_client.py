@@ -49,7 +49,8 @@ class ApiClient:
         headers = dict(headers or {})
         if token:
             headers["Authorization"] = f"Bearer {token}"
-        async with self.client.request(method, path, json=json, data=data, headers=headers) as resp:
+        async with self.client.request(method, path, json=json, data=data, headers=headers,
+                                       allow_redirects=False) as resp:
             body = await resp.json() if resp.content_type == "application/json" else await resp.text()
             await self.context.drain()
             return resp.status, body, dict(resp.headers)
@@ -75,3 +76,6 @@ class ApiClient:
 
     async def delete(self, path: str, **kw):
         return await self.request("DELETE", path, **kw)
+
+    async def put(self, path: str, json: Any = None, **kw):
+        return await self.request("PUT", path, json=json, **kw)

@@ -16,6 +16,7 @@ from .bot.scheduler import Scheduler
 from .clock import Clock
 from .config import Settings
 from .db import Database
+from .ops import alerts
 from .services.container import Services
 
 log = logging.getLogger("smena_bot")
@@ -32,6 +33,7 @@ ADMIN_COMMANDS = USER_COMMANDS + [
     BotCommand(command="payouts", description="Начисления к выплате"),
     BotCommand(command="payouts_csv", description="Реестр выплат CSV"),
     BotCommand(command="stats", description="Статистика"),
+    BotCommand(command="control", description="Центр контроля"),
 ]
 
 
@@ -59,6 +61,7 @@ async def main() -> None:
     dp = build_dispatcher(services)
     scheduler = Scheduler(bot, services)
     api_runner = None
+    alert_handler = alerts.install(bot, settings.admin_ids) if settings.error_alerts else None
     try:
         await set_commands(bot, settings)
         if settings.api_port:
@@ -74,6 +77,9 @@ async def main() -> None:
             await api_runner.cleanup()
         await scheduler.stop()
         await notifications.drain()
+        if alert_handler is not None:
+            await alert_handler.drain()
+            logging.getLogger().removeHandler(alert_handler)
         await db.close()
         await bot.session.close()
         log.info("bot stopped")

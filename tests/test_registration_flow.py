@@ -1,6 +1,9 @@
 """Сквозные сценарии регистрации через Telegram-апдейты."""
+from datetime import timedelta
+
 from smena_bot.bot import keyboards as kb
-from tests.factories import COMPANY_INN, PERSON_INN
+from smena_bot.services.companies import CompanyDraft
+from tests.factories import COMPANY_INN, PERSON_INN, company_body
 
 WORKER = 100
 EMPLOYER = 200
@@ -25,7 +28,21 @@ async def test_worker_registration_end_to_end(harness):
     assert user is not None and user.is_worker
     assert user.city == "Мариуполь" and user.region == "ДНР"
     assert user.phone == "+79491234567"
-    assert "Готово" in harness.last_text(WORKER)
+    assert any("Готово" in (getattr(m, "text", "") or "") for m in harness.sent_to(WORKER))
+    # статус самозанятого проверен в ФНС сразу после ИНН
+    assert user.can_book and "Статус подтверждён" in harness.last_text(WORKER)
+
+
+async def test_bot_worker_not_self_employed_gets_hint_and_rechecks(harness):
+    harness.services.tax.npd.unregistered.add(PERSON_INN)
+    harness.services.tax.registry.missing.add(PERSON_INN)
+    await register_worker_via_bot(harness)
+    assert "Мой налог" in harness.last_text(WORKER)
+    assert not (await harness.services.users.get(WORKER)).can_book
+    harness.services.tax.npd.unregistered.clear()
+    harness.services.clock.advance(timedelta(minutes=2))
+    await harness.send(WORKER, "/tax")
+    assert "Статус подтверждён" in harness.last_text(WORKER)
 
 
 async def test_start_shows_menu_for_registered_user(harness):
@@ -96,15 +113,21 @@ async def test_employer_registration_and_admin_verification(harness):
     user = await h.services.users.get(EMPLOYER)
     assert user.is_employer and not user.verified
     assert user.company_name == "ООО «Южный берег»"
-    assert "Заявка отправлена" in h.last_text(EMPLOYER)
+    assert "Заявка отправлена" in h.last_text(EMPLOYER) and "реквизиты" in h.last_text(EMPLOYER)
     # Админ получил карточку с кнопками
-    assert "Новая компания" in h.last_text(ADMIN)
+    assert "Новая компания" in h.last_text(ADMIN) and "Реквизиты не заполнены" in h.last_text(ADMIN)
     # Не-админ не может подтвердить
     data = h.button_data(ADMIN, "Подтвердить")
     await h.press(WORKER, data)
     assert not (await h.services.users.get(EMPLOYER)).verified
     assert "Недостаточно прав" in h.alerts()[-1]
-    # Админ подтверждает
+    # Без реквизитов подтвердить нельзя
+    await h.press(ADMIN, data)
+    assert not (await h.services.users.get(EMPLOYER)).verified
+    assert "реквизиты" in h.alerts()[-1]
+    # Компания заполнила реквизиты в приложении — админ подтверждает
+    draft = await h.services.companies.prepare(CompanyDraft.from_mapping(company_body()))
+    await h.services.companies.save(EMPLOYER, draft)
     await h.press(ADMIN, data)
     assert (await h.services.users.get(EMPLOYER)).verified
     assert "Компания проверена" in h.last_text(EMPLOYER)

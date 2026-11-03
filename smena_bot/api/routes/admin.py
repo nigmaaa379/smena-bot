@@ -29,8 +29,13 @@ async def pending_employers(request: web.Request) -> web.Response:
     require_admin(request)
     if request.query.get("status", "pending") != "pending":
         raise ApiError(400, "invalid_query", "Поддерживается только status=pending.")
-    users = await ctx(request).services.users.list_unverified_employers()
-    return ok([admin_user_json(u) for u in users])
+    c = ctx(request)
+    users = await c.services.users.list_unverified_employers()
+    return ok([admin_user_json(u, await c.services.companies.get(u.id), c.tz) for u in users])
+
+
+async def _admin_user(c, user) -> dict:
+    return admin_user_json(user, await c.services.companies.get(user.id) if user.is_employer else None, c.tz)
 
 
 async def _pending_employer(request: web.Request):
@@ -46,7 +51,7 @@ async def verify(request: web.Request) -> web.Response:
     c = ctx(request)
     employer = await c.services.users.verify_employer((await _pending_employer(request)).id)
     c.notify(c.notifier.employer_reviewed(employer, True))
-    return ok(admin_user_json(employer))
+    return ok(await _admin_user(c, employer))
 
 
 @routes.post("/api/v1/admin/employers/{id}/reject")
@@ -55,7 +60,7 @@ async def reject(request: web.Request) -> web.Response:
     c = ctx(request)
     employer = await c.services.users.set_blocked((await _pending_employer(request)).id, True)
     c.notify(c.notifier.employer_reviewed(employer, False))
-    return ok(admin_user_json(employer))
+    return ok(await _admin_user(c, employer))
 
 
 @routes.post("/api/v1/admin/users/{id}/block")
@@ -64,13 +69,15 @@ async def block(request: web.Request) -> web.Response:
     user_id = path_id(request)
     if user_id == admin_id:
         raise DomainError("Нельзя заблокировать себя.")
-    return ok(admin_user_json(await ctx(request).services.users.set_blocked(user_id, True)))
+    c = ctx(request)
+    return ok(await _admin_user(c, await c.services.users.set_blocked(user_id, True)))
 
 
 @routes.post("/api/v1/admin/users/{id}/unblock")
 async def unblock(request: web.Request) -> web.Response:
     require_admin(request)
-    return ok(admin_user_json(await ctx(request).services.users.set_blocked(path_id(request), False)))
+    c = ctx(request)
+    return ok(await _admin_user(c, await c.services.users.set_blocked(path_id(request), False)))
 
 
 @routes.get("/api/v1/admin/payouts")

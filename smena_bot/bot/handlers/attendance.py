@@ -54,9 +54,10 @@ def _short(name: str) -> str:
 
 def employer_attendance_buttons(shift, roster, now: datetime, settings: Settings) -> list[list[InlineKeyboardButton]]:
     rows = []
-    window_closed = now > shift.starts_at + timedelta(minutes=settings.checkin_after_min)
+    after = timedelta(minutes=settings.checkin_after_min)
     for item in roster:
         status = item.booking.status
+        window_closed = now > max(shift.starts_at, item.booking.created_at) + after  # замена — от момента записи
         if status in ("checked_in", "checked_out"):
             rows.append([InlineKeyboardButton(
                 text=f"✅ Подтвердить: {_short(item.worker.full_name)}",
@@ -184,6 +185,10 @@ async def notify_no_show(bot, services: Services, result) -> None:
     if worker.blocked:
         text += "\nАккаунт заблокирован. Напишите в поддержку, если это ошибка."
     await safe_send(bot, worker.id, text)
+    if result.shift.guarantee:
+        from .notifications import guarantee_replacement, spawn
+
+        spawn(guarantee_replacement(bot, services, result.shift))
 
 
 def _rating_kb(booking_id: int) -> InlineKeyboardMarkup:

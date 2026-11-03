@@ -25,7 +25,8 @@ async def _view(c: ApiContext, booking: Booking, worker_id: int) -> dict:
     shift = await c.services.shifts.require(booking.shift_id)
     employer = await c.services.users.get(shift.employer_id)
     rated = await c.services.ratings.has_rated(worker_id, booking.id)
-    return booking_json(booking, shift, c.tz, c.services.settings, employer=employer, contact=True, rated=rated,
+    contact = await c.services.team.contacts_open(shift.employer_id, worker_id, shift)
+    return booking_json(booking, shift, c.tz, c.services.settings, employer=employer, contact=contact, rated=rated,
                         **await booking_extras(c, booking, shift, "worker"))
 
 
@@ -40,6 +41,7 @@ async def _employer_view(c: ApiContext, booking: Booking, employer_id: int) -> d
 async def book(request: web.Request) -> web.Response:
     c = ctx(request)
     worker = await current_worker(request)
+    await c.services.documents.require_offer(worker.id)
     booking = await c.services.bookings.book(worker.id, path_id(request))
     shift = await c.services.shifts.require(booking.shift_id)
     c.notify(c.notifier.shift_booked(shift, worker))

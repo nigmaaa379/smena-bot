@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 
@@ -25,3 +25,6 @@ class FixedClock(Clock):
 
     def set(self, now: datetime) -> None:
         self._now = now
+
+    def advance(self, delta: timedelta) -> None:
+        self._now += delta

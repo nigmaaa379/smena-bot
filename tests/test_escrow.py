@@ -9,8 +9,12 @@ from smena_bot.services.container import Services
 from smena_bot.services.errors import ConflictError, DomainError, NotFoundError, PermissionDeniedError
 from smena_bot.services.payments import FakeProvider
 from tests.conftest import NOW
-from tests.escrow_helpers import ADMIN, funded_shift, provider, services, settings  # noqa: F401
+from tests.escrow_helpers import ADMIN, funded_shift
+from tests import escrow_helpers
 from tests.factories import SIMF, make_employer, make_shift, make_worker
+
+# фикстуры безопасной сделки (FakeProvider) вместо общих из conftest
+provider, services, settings = escrow_helpers.provider, escrow_helpers.services, escrow_helpers.settings
 
 EMPLOYER, WORKER, OTHER = 200, 100, 101
 START = NOW + timedelta(days=1)
@@ -88,7 +92,7 @@ async def test_funding_rules(services, provider, world, clock):
 async def test_fee_is_added_on_top(db, clock, world, services, provider):
     fee_services = Services.build(db, clock, replace(services.settings, escrow_fee_pct=7), provider=provider)
     shift = await make_shift(fee_services, start=START, pay=2500, slots=3)
-    quote = fee_services.escrow.quote(shift)
+    quote = await fee_services.escrow.quote(shift)
     assert (quote.amount, quote.fee, quote.total) == (7500, 525, 8025)
 
 
@@ -119,6 +123,7 @@ async def test_confirm_releases_and_pays_out(services, provider, world, clock):
 
 async def test_payout_needs_bank_and_retries(services, provider, world, clock):
     await services.db.execute("UPDATE users SET payout_bank = NULL WHERE id = ?", (WORKER,))
+    await services.db.execute("UPDATE payment_methods SET status = 'removed' WHERE user_id = ?", (WORKER,))
     _, booking = await worked(services, clock, provider)
     await services.attendance.confirm(EMPLOYER, booking.id)
     assert await services.escrow.execute_payouts() == []
@@ -252,7 +257,7 @@ async def test_sync_pending_funds_or_cancels(services, provider, world, clock):
 
 
 async def test_escrow_disabled_keeps_old_flow(db, clock):
-    services = Services.build(db, clock, Settings(bot_token="42:TEST"))
+    services = Services.build(db, clock, Settings(bot_token="42:TEST", npd_check="fake", pricing="flat"))
     assert not services.escrow.enabled
     await make_employer(services, user_id=EMPLOYER)
     await make_worker(services, user_id=WORKER)
