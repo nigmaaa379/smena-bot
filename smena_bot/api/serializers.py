@@ -171,6 +171,10 @@ def shift_json(shift, tz: ZoneInfo, *, employer=None, owner: bool = False, fundi
         "description": shift.description,
         "status": shift.status,
         "funded": shift.funded,  # «Оплата гарантирована»: деньги внесены до начала смены
+        "audience": shift.audience,   # all | team — только своей команде компании
+        "guarantee": shift.guarantee,  # гарантия выхода: замена при поздней отмене или невыходе
+        "urgent": shift.urgent,       # «Срочно» — наверху ленты
+        "insurance": shift.insurance,  # страховка от несчастного случая
     }
     if funding is not None:
         data["funding"] = funding
@@ -194,7 +198,8 @@ def booking_json(booking, shift, tz: ZoneInfo, settings, *, employer=None, conta
         "checkin_at": iso(booking.checkin_at, tz),
         "checkout_at": iso(booking.checkout_at, tz),
         "checkin_opens_at": iso(shift.starts_at - timedelta(minutes=settings.checkin_before_min), tz),
-        "checkin_closes_at": iso(shift.starts_at + timedelta(minutes=settings.checkin_after_min), tz),
+        "checkin_closes_at": iso(max(shift.starts_at, booking.created_at)
+                                 + timedelta(minutes=settings.checkin_after_min), tz),
         "free_cancel_until": iso(shift.starts_at - timedelta(hours=settings.free_cancel_hours), tz),
         "rate_until": iso(shift.ends_at + timedelta(days=settings.rating_window_days), tz),
         "escrow": escrow,
@@ -205,13 +210,17 @@ def booking_json(booking, shift, tz: ZoneInfo, settings, *, employer=None, conta
         data["rated"] = rated
     if embed_shift:
         data["shift"] = shift_json(shift, tz, employer=employer)
-    if contact and employer is not None and booking.status in ("booked", "checked_in", "checked_out"):
-        data["employer_phone"] = employer.phone  # телефон работодателя — только записанному исполнителю
+    if employer is not None and booking.status in ("booked", "checked_in", "checked_out"):
+        # Телефон работодателя — только записанному исполнителю и только когда контакты открыты (TeamService).
+        if contact:
+            data["employer_phone"] = employer.phone
+        data["contacts_open_at"] = None if contact else iso(shift.starts_at - timedelta(hours=2), tz)
     return data
 
 
 def roster_json(entry, tz: ZoneInfo, *, rated: bool, escrow: dict | None = None,
-                dispute: dict | None = None, can_dispute: bool = False) -> dict:
+                dispute: dict | None = None, can_dispute: bool = False, contact: bool = True,
+                level: str | None = None) -> dict:
     booking, worker = entry.booking, entry.worker
     return {
         "escrow": escrow,
@@ -223,8 +232,11 @@ def roster_json(entry, tz: ZoneInfo, *, rated: bool, escrow: dict | None = None,
         "checkin_at": iso(booking.checkin_at, tz),
         "checkout_at": iso(booking.checkout_at, tz),
         "rated": rated,
-        "worker": {"name": worker.full_name, "phone": worker.phone, "rating": worker.rating,
-                   "rating_count": worker.rating_count, "strikes": worker.strikes},
+        # Телефон — после первой совместной смены, своей команде сразу, иначе за 2 ч до начала.
+        # Скрытый — пустая строка (старые версии приложений ждут строку) и phone_hidden = true.
+        "worker": {"id": worker.id, "name": worker.full_name, "phone": worker.phone if contact else "",
+                   "phone_hidden": not contact, "rating": worker.rating, "rating_count": worker.rating_count,
+                   "strikes": worker.strikes, "level": level},
     }
 
 
@@ -233,6 +245,13 @@ def payout_json(view, tz: ZoneInfo) -> dict:
     return {
         "id": payout.id,
         "amount": payout.amount,
+        "net": payout.net,                    # придёт исполнителю (за вычетом удержания за мгновенную выплату)
+        "instant": payout.instant,
+        "instant_fee": payout.instant_fee,
+        "available_at": iso(payout.available_at, tz),   # обычная выплата уйдёт не раньше
+        # «Получить сейчас» — для обычной выплаты, которая ещё не отправлена
+        "can_instant": (payout.status == "pending" and not payout.instant and payout.available_at is not None
+                        and not payout.provider_payout_id),
         "status": payout.status,
         "created_at": iso(payout.created_at, tz),
         "paid_at": iso(payout.paid_at, tz),
@@ -300,9 +319,28 @@ def stats_json(stats) -> dict:
 
 # --- безопасная сделка -----------------------------------------------------------------------
 
+def breakdown_json(b) -> dict:
+    """Расшифровка цены смены (services/pricing.Breakdown): все суммы в ₽, fee — с НДС."""
+    return {
+        "amount": b.amount,
+        "commission": b.commission,
+        "commission_pct": b.commission_pct,
+        "guarantee": b.guarantee,
+        "urgent": b.urgent,
+        "insurance": b.insurance,
+        "vat": b.vat,
+        "fee": b.fee,
+        "total": b.total,
+        "team_only": b.team_only,
+    }
+
+
 def funding_json(funding, tz: ZoneInfo) -> dict:
     deposit, quote = funding.deposit, funding.quote
     return {
+        "breakdown": breakdown_json(quote),
+        "charged": breakdown_json(funding.charged) if funding.charged else None,  # итог после расчёта
+        "fee_charged": deposit.fee_charged if deposit and deposit.status == "settled" else None,
         "required": funding.required,
         "status": funding.status,  # unfunded | pending | funded | settled
         "amount": quote.amount,
@@ -423,3 +461,94 @@ def topup_json(topup, tz: ZoneInfo, *, recipient: dict | None, purpose: str, pay
         },
     }
     return data
+
+
+# --- тарифы, своя команда, уровни ------------------------------------------------------------
+
+def tariff_json(t, vat_pct: float) -> dict:
+    from ..services.pricing import with_vat
+
+    return {
+        "code": t.code, "title": t.title, "monthly": t.monthly, "monthly_with_vat": with_vat(t.monthly, vat_pct),
+        "per_point": t.per_point, "max_points": t.max_points, "new_pct": t.new_pct, "team_pct": t.team_pct,
+        "guarantee_pct": t.guarantee_pct, "guarantee_included": t.guarantee_included, "hire_fee": t.hire_fee,
+        "audience": t.audience,
+    }
+
+
+def subscription_json(sub, tz: ZoneInfo) -> dict:
+    return {
+        "tariff": sub.tariff.code,
+        "title": sub.tariff.title,
+        "points": sub.points,
+        "until": iso(sub.until, tz),
+        "next": sub.next.code if sub.next else None,
+        "next_title": sub.next.title if sub.next else None,
+        "price": sub.price,
+        "price_with_vat": sub.price_with_vat,
+        "new_pct": sub.tariff.new_pct,
+        "team_pct": sub.tariff.team_pct,
+        "guarantee_pct": sub.tariff.guarantee_pct,
+        "guarantee_included": sub.tariff.guarantee_included,
+        "hire_fee": sub.tariff.hire_fee,
+    }
+
+
+def level_json(level) -> dict:
+    return {
+        "code": level.code,                 # new | regular | reliable
+        "title": level.title,
+        "completed": level.completed,
+        "rating": level.rating,
+        "rating_count": level.rating_count,
+        "clean": level.clean,
+        "instant_free": level.instant_free,
+        "early_access": level.early_access,
+        "perks": level.perks,
+        "hint": level.hint,
+    }
+
+
+def transfer_json(transfer, tz: ZoneInfo, *, employer=None, worker=None) -> dict:
+    return {
+        "id": transfer.id,
+        "status": transfer.status,          # pending | accepted | declined | cancelled | expired
+        "fee": transfer.fee,
+        "hours": transfer.hours,
+        "message": transfer.message,
+        "created_at": iso(transfer.created_at, tz),
+        "decided_at": iso(transfer.decided_at, tz),
+        "employer": {"id": employer.id, "name": employer.display_name} if employer is not None else None,
+        "worker": {"id": worker.id, "name": worker.full_name} if worker is not None else None,
+    }
+
+
+def member_json(view, tz: ZoneInfo, *, level: str | None = None) -> dict:
+    from ..services.pricing import FREE_HIRE_HOURS
+
+    m, w, stats = view.member, view.worker, view.stats
+    return {
+        "worker": {"id": w.id, "name": w.full_name, "phone": w.phone, "rating": w.rating,
+                   "rating_count": w.rating_count, "level": level},
+        "source": m.source,                 # invite | platform | auto
+        "status": m.status,                 # active | hired
+        "since": iso(m.created_at, tz),
+        "completed": stats.completed,
+        "hours": stats.hours,
+        "team_rate": view.team_rate,
+        "new_pair_left": 0 if view.team_rate else stats.new_pair_left,
+        "hire_fee": view.hire_fee,
+        "free_hire_hours_left": max(round(FREE_HIRE_HOURS - stats.hours, 1), 0),
+        "offer": transfer_json(view.offer, tz) if view.offer else None,
+    }
+
+
+def worker_team_json(view, tz: ZoneInfo) -> dict:
+    e = view.employer
+    return {
+        "employer": {"id": e.id, "name": e.display_name, "rating": e.rating, "rating_count": e.rating_count},
+        "source": view.member.source,
+        "since": iso(view.member.created_at, tz),
+        "completed": view.stats.completed,
+        "hours": view.stats.hours,
+    }

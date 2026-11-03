@@ -9,7 +9,7 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import ErrorEvent
 
 from ..services.container import Services
-from .handlers import admin, app_login, attendance, employer, payouts, profile, ratings, start, worker
+from .handlers import admin, app_login, attendance, employer, payouts, profile, ratings, start, team, worker
 from .middlewares import ThrottlingMiddleware
 
 log = logging.getLogger(__name__)
@@ -39,7 +39,8 @@ def build_dispatcher(services: Services, *, throttle_limit: int = 20, throttle_w
     dp.errors.register(on_error)
     # Порядок важен: команды и меню раньше «ловушек» свободного текста.
     # Вход в приложение — раньше общего /start, иначе deep-link откроет главное меню.
-    dp.include_routers(app_login.create_router(), admin.create_router(), start.create_router(), profile.create_router(),
+    dp.include_routers(app_login.create_router(), team.create_router(), admin.create_router(), start.create_router(),
+                       profile.create_router(),
                        employer.create_router(), worker.create_router(), attendance.create_router(),
                        payouts.create_router(), ratings.create_router())
     return dp
