@@ -11,9 +11,9 @@ if ! command -v docker >/dev/null 2>&1; then
 fi
 
 echo "→ каталоги базы и резервных копий (в контейнере бот работает от uid 10001)"
-mkdir -p data backups
-chown 10001:10001 data backups
-chmod 750 data backups
+mkdir -p data/keys backups
+chown -R 10001:10001 data backups
+chmod 750 data data/keys backups
 
 if [ ! -f .env ]; then
   cp .env.example .env
@@ -28,7 +28,14 @@ if command -v ufw >/dev/null 2>&1; then
 fi
 
 set -a; . ./.env; set +a
-docker compose -f docker-compose.prod.yml up -d --build
+docker compose -f docker-compose.prod.yml build
+echo "→ проверка настроек"
+chown -R 10001:10001 data/keys
+if ! docker compose -f docker-compose.prod.yml run --rm --no-deps bot python -m smena_bot.ops.doctor; then
+  echo "✗ Исправьте .env и запустите скрипт ещё раз"
+  exit 1
+fi
+docker compose -f docker-compose.prod.yml up -d
 echo "→ жду запуска…"
 for _ in $(seq 1 30); do
   if curl -fsS "https://${API_DOMAIN:-api.nasmenu.ru}/api/v1/health" >/dev/null 2>&1; then

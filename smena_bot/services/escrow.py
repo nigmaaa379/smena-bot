@@ -102,6 +102,7 @@ class EscrowService:
     documents = None  # DocumentService — назначается в Services.build
     team = None       # TeamService — ставка «своя команда» при расчёте и начисления
     billing = None    # BillingService — ставки тарифа компании
+    receipts = None   # ReceiptService — чеки 54-ФЗ на комиссию сервиса
 
     def __init__(self, db: Database, clock: Clock, settings: Settings, users: UserService,
                  shifts: ShiftService, bookings: BookingService, provider: PaymentProvider | None) -> None:
@@ -297,6 +298,11 @@ class EscrowService:
                 if funded:
                     await self.shifts.mark_published(deposit.shift_id)
                 log.info("shift %s funded: deposit %s, %s ₽", deposit.shift_id, deposit.id, deposit.total)
+                if self.receipts is not None and deposit.source != "balance":
+                    await self.receipts.enqueue(
+                        source="deposit", ref_id=deposit.id, kind="payment", payment_id=deposit.provider_payment_id,
+                        user_id=deposit.employer_id, amount=deposit.fee,
+                        description=f"Услуги сервиса НаСмену: подбор исполнителей, смена №{deposit.shift_id}")
         elif status == CANCELLED:
             await self.db.execute(
                 "UPDATE escrow_deposits SET status = 'cancelled', confirmation_url = NULL "
@@ -615,6 +621,12 @@ class EscrowService:
                 "settled_at = ?, fee_charged = ? WHERE id = ? AND status = 'succeeded'",
                 (refund, refund_id, now, fee_charged, deposit.id),
             )
+            if self.receipts is not None and deposit.fee > fee_charged:
+                # Возвращена часть комиссии — чек возврата прихода на эту сумму.
+                await self.receipts.enqueue(
+                    source="deposit", ref_id=deposit.id, kind="refund", payment_id=deposit.provider_payment_id,
+                    user_id=deposit.employer_id, amount=deposit.fee - fee_charged,
+                    description=f"Услуги сервиса НаСмену: подбор исполнителей, смена №{deposit.shift_id}")
         log.info("deposit %s settled: spent %s, refunded %s", deposit.id, spent, refund)
         return await self._deposit(deposit.id)
 

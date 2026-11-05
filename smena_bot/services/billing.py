@@ -69,6 +69,7 @@ class BillingService:
         self.settings = settings
         self.users = users
         self.provider = provider
+        self.receipts = None  # ReceiptService — чек на автоплатёж, назначается в Services.build
 
     # --- автопродление с карты ------------------------------------------------------------------
     @property
@@ -140,6 +141,11 @@ class BillingService:
         status = ("succeeded" if result.status == SUCCEEDED else "failed" if result.status == CANCELLED
                   or now - user.tariff_until >= AUTOPAY_GRACE else "pending")
         await self._update_charge(row["id"], status, payment_id=result.id)
+        if status == "succeeded" and self.receipts is not None:
+            await self.receipts.enqueue(
+                source="subscription", ref_id=row["id"], kind="payment", payment_id=result.id, user_id=user.id,
+                amount=amount, description=f"Доступ к сервису НаСмену, тариф «{tariff.title}», "
+                                           f"{pricing.PERIOD_DAYS} дней")
         return status
 
     async def _update_charge(self, charge_id: int, status: str, *, payment_id: str | None = None,

@@ -535,6 +535,27 @@ MIGRATIONS: list[str] = [
         UNIQUE (user_id, period_from)
     );
     """,
+    # 15: чеки 54-ФЗ на выручку сервиса — очередь с повторами, по одному чеку на событие
+    """
+    CREATE TABLE IF NOT EXISTS fiscal_receipts (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        source              TEXT NOT NULL CHECK (source IN ('deposit', 'subscription')),
+        ref_id              INTEGER NOT NULL,              -- escrow_deposits.id или subscription_charges.id
+        kind                TEXT NOT NULL CHECK (kind IN ('payment', 'refund')),
+        payment_id          TEXT NOT NULL,                 -- платёж у провайдера, к которому относится чек
+        user_id             INTEGER NOT NULL REFERENCES users(id),
+        amount              INTEGER NOT NULL,
+        description         TEXT NOT NULL,
+        status              TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sent', 'failed')),
+        provider_receipt_id TEXT,
+        attempts            INTEGER NOT NULL DEFAULT 0,
+        error               TEXT,
+        created_at          TEXT NOT NULL,
+        updated_at          TEXT NOT NULL,
+        UNIQUE (source, ref_id, kind)
+    );
+    CREATE INDEX IF NOT EXISTS idx_fiscal_receipts_status ON fiscal_receipts(status);
+    """,
 ]
 
 

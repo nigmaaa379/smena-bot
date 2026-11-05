@@ -40,7 +40,8 @@ class Scheduler:
                 ("auto_confirmed", self._auto_confirm), ("closed", self._close),
                 ("funded", self._funding), ("paid_out", self._payouts), ("settled", self._settle),
                 ("tax_checked", self._tax_checks), ("second_wave", self._second_wave),
-                ("tariffs", self._tariffs), ("hire_expired", self._hire_offers), ("control", self._control))
+                ("tariffs", self._tariffs), ("hire_expired", self._hire_offers), ("control", self._control),
+                ("receipts", self._receipts))
         for name, job in jobs:
             try:
                 report[name] = await job()
@@ -151,6 +152,10 @@ class Scheduler:
                                 f"↩️ По смене «{h(shift.title)}» {shift.starts_at:%d.%m} возвращён остаток оплаты: "
                                 f"{fmt_money(deposit.refunded_amount)}. Деньги поступят на карту в течение нескольких дней.")
         return len(deposits)
+
+    async def _receipts(self) -> int:
+        """Чеки 54-ФЗ, которые не ушли сразу (касса не ответила)."""
+        return await self.services.receipts.process_pending()
 
     async def _tax_checks(self) -> int:
         """Статус самозанятого: новые, после сбоя ФНС и ежемесячная перепроверка — в пределах лимита ФНС."""
