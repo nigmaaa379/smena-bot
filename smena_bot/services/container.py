@@ -23,6 +23,7 @@ from .otp import OtpService
 from .payouts import PayoutService
 from .push import PushSender, PushService
 from .ratings import RatingService
+from .receipts import ReceiptService
 from .registry import Registry, build_registry
 from .stats import StatsService
 from .support import SupportService
@@ -64,6 +65,7 @@ class Services:
     team: TeamService
     billing: BillingService
     crashes: CrashService
+    receipts: ReceiptService
 
     @classmethod
     def build(cls, db: Database, clock: Clock, settings: Settings,
@@ -89,6 +91,8 @@ class Services:
         # Своя команда и тарифы: ставки при оплате и расчёте, начисления, ранний доступ и запрет после найма.
         bookings.team = attendance.team = escrow.team = team
         escrow.billing = billing
+        receipts = ReceiptService(db, clock, settings, provider)
+        escrow.receipts = billing.receipts = receipts
         wallet = WalletService(db, clock, settings, provider, escrow, payouts, companies)
         documents = DocumentService(db, clock, settings, users, companies, shifts, bookings)
         documents.wallet = wallet
@@ -107,4 +111,4 @@ class Services:
                    documents=documents, push=PushService(db, clock, settings, push),
                    support=SupportService(db, clock, settings),
                    control=ControlService(db, clock, vat_pct=settings.vat_pct),
-                   team=team, billing=billing, crashes=CrashService(db, clock))
+                   team=team, billing=billing, crashes=CrashService(db, clock), receipts=receipts)
