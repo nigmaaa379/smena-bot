@@ -101,6 +101,9 @@ class PaymentProvider(Protocol):
 
     async def sbp_banks(self) -> list[str]: ...
 
+    async def create_receipt(self, *, payment_id: str, kind: str, amount: int, description: str,
+                             customer: dict[str, str], idempotence_key: str) -> str: ...
+
 
 # --- Fake -------------------------------------------------------------------------------------
 
@@ -120,6 +123,8 @@ class FakeProvider:
     payment_requests: list[dict] = field(default_factory=list)
     declined_cards: set[str] = field(default_factory=set)      # тест: банк отклоняет автоплатёж
     unavailable: bool = False                                  # тест: платёжный сервис не отвечает
+    receipts: list[dict] = field(default_factory=list)
+    fail_receipts: bool = False                                # тест: касса отклоняет чек
     _keys: dict[str, object] = field(default_factory=dict)
     _ids: itertools.count = field(default_factory=lambda: itertools.count(1))
 
@@ -222,6 +227,17 @@ class FakeProvider:
 
 
 # --- ЮKassa -----------------------------------------------------------------------------------
+    async def create_receipt(self, *, payment_id, kind, amount, description, customer, idempotence_key):
+        if self.fail_receipts:
+            raise PaymentError("Касса не приняла чек.")
+        for receipt in self.receipts:
+            if receipt["key"] == idempotence_key:
+                return receipt["id"]
+        receipt = {"id": f"fake-receipt-{next(self._ids)}", "key": idempotence_key, "payment_id": payment_id,
+                   "kind": kind, "amount": amount, "description": description, "customer": dict(customer)}
+        self.receipts.append(receipt)
+        return receipt["id"]
+
 
 def _money(rub: int) -> dict[str, str]:
     return {"value": f"{rub}.00", "currency": "RUB"}
@@ -244,8 +260,11 @@ class YooKassaProvider:
     name = "yookassa"
     BASE_URL = "https://api.yookassa.ru/v3"
 
-    def __init__(self, shop_id: str, secret_key: str, return_url: str, *, timeout_s: float = 20) -> None:
+    def __init__(self, shop_id: str, secret_key: str, return_url: str, *, timeout_s: float = 20,
+                 receipt_vat_code: int = 11, receipt_tax_system_code: int = 0) -> None:
         self.shop_id = shop_id
+        self.receipt_vat_code = receipt_vat_code            # 11 — НДС 22% (справочник ЮKassa), 1 — без НДС
+        self.receipt_tax_system_code = receipt_tax_system_code  # 0 — не передавать (одна СНО в кассе)
         self.secret_key = secret_key
         self.return_url = return_url
         self.timeout_s = timeout_s
@@ -393,10 +412,37 @@ class YooKassaProvider:
         await self._bank_id("")  # загружает справочник банков СБП один раз
         return sorted(self._bank_names or [])
 
+    async def create_receipt(self, *, payment_id, kind, amount, description, customer, idempotence_key):
+        """Чек 54-ФЗ на выручку сервиса — отдельным запросом после платежа или возврата («сначала платёж,
+        потом чек»; в «Безопасной сделке» чек выбивается только на комиссию площадки). Требует подключённых
+        «Чеков от ЮKassa» или своей онлайн-кассы в личном кабинете."""
+        item = {
+            "description": description[:128],
+            "quantity": "1.000",
+            "amount": _money(amount),
+            "vat_code": self.receipt_vat_code,
+            "payment_mode": "full_payment",
+            "payment_subject": "service",
+        }
+        body = {
+            "customer": customer,
+            "payment_id": payment_id,
+            "type": kind,
+            "send": True,
+            "items": [item],
+            "settlements": [{"type": "cashless", "amount": _money(amount)}],
+        }
+        if self.receipt_tax_system_code:
+            body["tax_system_code"] = self.receipt_tax_system_code
+        data = await self._call("POST", "/receipts", body, idempotence_key=idempotence_key)
+        return data.get("id", "")
+
 
 def build_provider(settings) -> PaymentProvider | None:
     if settings.payment_provider == "fake":
         return FakeProvider(auto_succeed=True)
     if settings.payment_provider == "yookassa":
-        return YooKassaProvider(settings.yookassa_shop_id, settings.yookassa_secret_key, settings.payment_return_url)
+        return YooKassaProvider(settings.yookassa_shop_id, settings.yookassa_secret_key, settings.payment_return_url,
+                                receipt_vat_code=settings.receipt_vat_code,
+                                receipt_tax_system_code=settings.receipt_tax_system_code)
     return None
